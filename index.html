@@ -40,7 +40,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-const DATA_PARTS = await Promise.all(['data1.txt','data2.txt','data3.txt','data4.txt','data5.txt'].map(u => fetch(u).then(r => r.text())));
+const DATA_PARTS = await Promise.all(['data1.txt','data2.txt'].map(u => fetch(u).then(r => r.text())));
 const DATA_PACKED = DATA_PARTS.join('');
 import { gunzipSync } from 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/+esm';
 const DATA = JSON.parse(new TextDecoder().decode(gunzipSync(Uint8Array.from(atob(DATA_PACKED), c => c.charCodeAt(0)))));
