@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Managua — Real Data</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  #c{display:block;width:100%;height:100%}
+  #bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;justify-content:center;padding:10px;flex-wrap:wrap}
+  #routes{position:fixed;left:0;right:0;bottom:52px;display:none;gap:8px;padding:6px 10px;overflow-x:auto;white-space:nowrap}
+  #views{position:fixed;left:0;right:0;top:0;display:flex;gap:8px;justify-content:center;padding:10px;flex-wrap:wrap}
+  button{background:#111;color:#eee;border:1px solid #444;border-radius:999px;padding:8px 14px;font:13px system-ui;cursor:pointer}
+  button.on{border-color:#d4af37;color:#d4af37}
+
+#gpanel{position:fixed; top:64px; right:10px; width:min(600px,94vw); height:min(470px,62vh); display:none; flex-direction:column; background:#101418; border:1px solid #2c3540; border-radius:10px; overflow:hidden; z-index:40; box-shadow:0 8px 30px rgba(0,0,0,.5)}
+#ghead{display:flex; justify-content:space-between; align-items:center; padding:6px 10px; color:#e8eef4; font:600 13px system-ui, sans-serif}
+#ghead button{background:#1d242c; color:#e8eef4; border:1px solid #2c3540; border-radius:6px; padding:2px 9px; cursor:pointer}
+#gframe{flex:1; width:100%; border:0}
+
+#labels{position:fixed; inset:0; pointer-events:none; overflow:hidden; z-index:15}
+.blbl{position:absolute; left:0; top:0; font:600 13px system-ui, sans-serif; letter-spacing:1.5px; white-space:nowrap; color:transparent; -webkit-text-stroke:1px rgba(219,227,234,.92); text-shadow:none}
+
+.plbl{position:absolute; left:0; top:0; font:600 12px system-ui, sans-serif; letter-spacing:.4px; white-space:nowrap; color:#f2e3b3; text-shadow:0 1px 3px rgba(0,0,0,.95), 0 0 7px rgba(0,0,0,.8); pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="routes"></div>
+<div id="bar">
+  <button id="bZoomOut">−</button>
+  <button id="bZoomIn">+</button>
+  <button id="bRotL">⟲</button>
+  <button id="bRotR">⟳</button>
+</div>
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const DATA_PARTS = await Promise.all(['data1.txt','data2.txt','data3.txt','data4.txt','data5.txt'].map(u => fetch(u).then(r => r.text())));
+const DATA_PACKED = DATA_PARTS.join('');
+import { gunzipSync } from 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/+esm';
+const DATA = JSON.parse(new TextDecoder().decode(gunzipSync(Uint8Array.from(atob(DATA_PACKED), c => c.charCodeAt(0)))));
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true, logarithmicDepthBuffer:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+
+const camera = new THREE.PerspectiveCamera(55, 1, 0.5, 220000);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.rotateSpeed = 0.55;
+controls.zoomSpeed = 0.8;
+controls.screenSpacePanning = true;
+controls.maxPolarAngle = Math.PI * 0.495;
+
+let riding = false;
+function viewCity(){
+  riding = false;
+  controls.enabled = true;
+  controls.autoRotate = false;   // the world sits still until David moves it himself (his word, 2026-12-06)
+  camera.position.set(0, 6200, 6200);
+  controls.target.set(0, 0, -400);
+  document.getElementById('routes').style.display = 'none';
+  
+}
+canvas.addEventListener('pointerdown', () => {
+  if (riding){ riding = false; controls.enabled = true;  }
+  controls.autoRotate = false;
+  if (gOpen) syncGoogle(tx, tz, Math.hypot(px-tx, py-ty, pz-tz));
+});
+viewCity();
+
+// the ground the streets lie on
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(150000, 150000), new THREE.MeshBasicMaterial({color:0x030303}));
+ground.rotation.x = -Math.PI/2; ground.position.set(-8500, -80, -13000);
+scene.add(ground);
+
+
+// ---------- TERRAIN — real NASA elevation, heights stretched x2.2 so the relief reads ----------
+const EL = DATA.elev;
+function groundH(x, z){
+  let fx = (x - EL.x0) / EL.step, fz = (z - EL.z0) / EL.step;
+  fx = Math.max(0, Math.min(EL.nx - 1.001, fx));
+  fz = Math.max(0, Math.min(EL.nz - 1.001, fz));
+  const ix = Math.floor(fx), iz = Math.floor(fz), tx = fx - ix, tz = fz - iz;
+  const H = EL.heights, nx = EL.nx;
+  const a = H[iz*nx+ix], b = H[iz*nx+ix+1], c = H[(iz+1)*nx+ix], d = H[(iz+1)*nx+ix+1];
+  return ((a*(1-tx) + b*tx) * (1-tz) + (c*(1-tx) + d*tx) * tz - EL.base) * 2.2;
+}
+{
+  const {nx, nz, step, x0, z0, heights} = EL;
+  const pos = [], col = [], idx = [];
+  const L = [-0.55, 0.75, -0.35];
+  const ll = Math.hypot(...L); const lx = L[0]/ll, ly = L[1]/ll, lz = L[2]/ll;
+  const MS = 1;   // LOCKED (David, 2026-12-06: "lock the street so it doesnt break"): the skin now samples the SAME grid the streets drape on — no coarse skin tearing away under them
+  const MX = Math.ceil((nx - 1) / MS), MZ = Math.ceil((nz - 1) / MS);
+  for (let jj = 0; jj <= MZ; jj++) for (let ii = 0; ii <= MX; ii++){
+    const i = Math.min(nx - 1, ii * MS), j = Math.min(nz - 1, jj * MS);
+    const x = x0 + i*step, z = z0 + j*step, h = heights[j*nx+i];
+    pos.push(x, (h - EL.base) * 2.2, z);
+    const hl = heights[j*nx + Math.max(0, i-1)], hr = heights[j*nx + Math.min(nx-1, i+1)];
+    const hu = heights[Math.max(0, j-1)*nx + i], hd = heights[Math.min(nz-1, j+1)*nx + i];
+    const dhx = (hr - hl) / (2*step) * 2.2, dhz = (hd - hu) / (2*step) * 2.2;
+    let nvx = -dhx, nvz = -dhz;
+    const nl = Math.hypot(nvx, 1, nvz); nvx /= nl; nvz /= nl; const nvy = 1/nl;
+    const shade = 0.30 + 0.70 * Math.max(0, nvx*lx + nvy*ly + nvz*lz);
+    const t = Math.pow(Math.max(0, Math.min(1, (h - 36) / 898)), 0.8);
+    const r = (0.05 + (0.46 - 0.05) * t) * shade;
+    const g = (0.05 + (0.40 - 0.05) * t) * shade;
+    const b = (0.055 + (0.31 - 0.055) * t) * shade;
+    col.push(r, g, b);
+  }
+  for (let jj = 0; jj < MZ; jj++) for (let ii = 0; ii < MX; ii++){
+    const a = jj*(MX+1)+ii, b = a+1, c = a+MX+1, d = c+1;
+    idx.push(a, c, b, b, c, d);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+  geo.setIndex(idx);
+  scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({vertexColors: true})));
+}
+
+// THE STREETS — wide ribbons draped over the terrain
+{
+  const W = 8;
+  const rpos = [];
+  function ribbonPush(ax, az, bx, bz, wHalf, lift){
+    let dx = bx-ax, dz = bz-az;
+    const L = Math.hypot(dx, dz) || 1; dx /= L; dz /= L;
+    const vx = -dz, vz = dx;
+    const ex = dx*wHalf*0.6, ez = dz*wHalf*0.6;
+    function corner(px, pz, s){
+      const cx = px + vx*wHalf*s, cz = pz + vz*wHalf*s;
+      return [cx, groundH(cx, cz) + lift, cz];
+    }
+    const a1 = corner(ax-ex, az-ez, 1), a2 = corner(ax-ex, az-ez, -1);
+    const b1 = corner(bx+ex, bz+ez, 1), b2 = corner(bx+ex, bz+ez, -1);
+    rpos.push(...a1, ...b1, ...b2, ...a1, ...b2, ...a2);
+  }
+  for (const arr of Object.values(DATA.streets)){
+    for (let i = 0; i < arr.length; i += 4){
+      const ax = arr[i], az = arr[i+1], bx = arr[i+2], bz = arr[i+3];
+      const n = Math.max(1, Math.ceil(Math.hypot(bx-ax, bz-az) / 25));
+      for (let k = 0; k < n; k++)
+        ribbonPush(ax + (bx-ax)*k/n, az + (bz-az)*k/n, ax + (bx-ax)*(k+1)/n, az + (bz-az)*(k+1)/n, W, 2.0);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(rpos), 3));
+  scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color:0x2e2e2e, side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:0, polygonOffsetUnits:0})));
+}
+
+
+// ---------- ONLY REAL DATA, painted over the terrain ----------
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+function drapedShapes(rings, lift){
+  const shapes = [];
+  for (const ring of rings){
+    const s = new THREE.Shape();
+    for (let i = 0; i < ring.length; i += 2){
+      const x = ring[i], y = -ring[i+1];
+      if (i === 0) s.moveTo(x, y); else s.lineTo(x, y);
+    }
+    const g = new THREE.ShapeGeometry(s);
+    g.rotateX(-Math.PI/2);
+    const p = g.getAttribute('position');
+    for (let i = 0; i < p.count; i++) p.setY(i, groundH(p.getX(i), p.getZ(i)) + lift);
+    shapes.push(g);
+  }
+  return shapes;
+}
+{
+  const shapes = drapedShapes(DATA.parks_rings, 2.2);
+  if (shapes.length) scene.add(new THREE.Mesh(mergeGeometries(shapes), new THREE.MeshBasicMaterial({color:0x22b455, side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-2})));
+}
+function paintSquares(pts, size, color, lift){
+  if (!pts.length) return;
+  const pos = [];
+  const h = size/2;
+  for (const [x, z] of pts){
+    const y = groundH(x, z) + lift;
+    pos.push(x-h, y, z-h,  x+h, y, z-h,  x+h, y, z+h,  x-h, y, z-h,  x+h, y, z+h,  x-h, y, z+h);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color, side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:-3, polygonOffsetUnits:-4})));
+}
+paintSquares(DATA.parks_pts, 14, 0x22b455, 2.6);
+paintSquares(DATA.hospitals, 17, 0xff6fa5, 3.0);    // hospitals in pink
+paintSquares(DATA.schools, 17, 0x3f8cff, 3.0);      // schools in blue
+paintSquares(DATA.official, 17, 0xe83a30, 3.0);     // official buildings in red
+paintSquares(DATA.monuments, 15, 0xb07fe8, 3.0);    // monuments in violet (David's word, 2026-12-06)
+{
+  const shapes = drapedShapes(DATA.buildings || [], 1.2);   // every real building footprint in the open data
+  if (shapes.length) scene.add(new THREE.Mesh(mergeGeometries(shapes), new THREE.MeshBasicMaterial({color:0x49505a, side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-1})));
+}
+{
+  const shapes = drapedShapes(DATA.aeroway || [], 1.7);     // the airport's runway + taxiways, and Los Brasiles
+  if (shapes.length) scene.add(new THREE.Mesh(mergeGeometries(shapes), new THREE.MeshBasicMaterial({color:0x3a3f46, side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-2})));
+}
+{
+  const minor = [], majors = [];
+  for (const p of (DATA.places || [])) (p[4] ? majors : minor).push(p);
+  paintSquares(minor.map(p => [p[2], p[3]]), 9, 0xd9cf9f, 2.4);
+  paintSquares(majors.map(p => [p[2], p[3]]), 13, 0xf2c230, 3.0);
+  function placePlate(name){
+    const fs = 92, pad = 26;
+    const cv = document.createElement('canvas'); const g0 = cv.getContext('2d');
+    g0.font = '700 ' + fs + 'px system-ui, sans-serif';
+    const tw = Math.ceil(g0.measureText(name).width);
+    cv.width = tw + pad * 2; cv.height = fs + pad * 2;
+    const g = cv.getContext('2d');
+    g.font = '700 ' + fs + 'px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineWidth = 13; g.strokeStyle = 'rgba(8,10,12,0.88)'; g.strokeText(name, cv.width/2, cv.height/2 + 4);
+    g.fillStyle = '#ffffff'; g.fillText(name, cv.width/2, cv.height/2 + 4);
+    const tex = new THREE.CanvasTexture(cv); tex.anisotropy = 4;
+    return {tex, aspect: cv.width / cv.height};
+  }
+  for (const p of majors){
+    const {tex, aspect} = placePlate(p[0]);
+    const H = 10, W0 = H * aspect, K = Math.min(1, 120 / W0);
+    const geo = new THREE.PlaneGeometry(W0 * K, H * K);
+    geo.rotateX(-Math.PI / 2);
+    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -5}));
+    m.position.set(p[2], groundH(p[2], p[3]) + 3.4, p[3]);
+    scene.add(m);
+  }
+}
+{
+  const r = DATA.school_block;
+  const cs = [[r[0], r[1]], [r[2], r[3]], [r[4], r[5]], [r[6], r[7]]];
+  const ys = cs.map(([x, z]) => groundH(x, z) + 2.8);
+  const pos = [cs[0][0], ys[0], cs[0][1],  cs[1][0], ys[1], cs[1][1],  cs[2][0], ys[2], cs[2][1],
+               cs[0][0], ys[0], cs[0][1],  cs[2][0], ys[2], cs[2][1],  cs[3][0], ys[3], cs[3][1]];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color:0x3f8cff, side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:-3, polygonOffsetUnits:-4})));
+}
+{
+  // HQ - mom's house, next to Billares Martín Saprisa (Google lists the billares at 12.160171, -86.283913 - her pin)
+  const hx = -967, hz = -1677, gy = groundH(hx, hz);
+  const base = new THREE.Mesh(new THREE.BoxGeometry(16, 7, 12), new THREE.MeshBasicMaterial({color: 0xf2c230, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3}));
+  base.position.set(hx, gy + 3.5, hz); base.renderOrder = 3; scene.add(base);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(11.5, 5, 4), new THREE.MeshBasicMaterial({color: 0xc99612, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3}));
+  roof.rotation.y = Math.PI / 4; roof.scale.set(1.05, 1, 0.82);
+  roof.position.set(hx, gy + 9.5, hz); roof.renderOrder = 3; scene.add(roof);
+  const cv = document.createElement('canvas'); cv.width = 256; cv.height = 128;
+  const g = cv.getContext('2d'); g.font = '700 96px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = 14; g.strokeStyle = 'rgba(10,14,18,0.9)'; g.strokeText('HQ', 128, 68);
+  g.fillStyle = '#f2c230'; g.fillText('HQ', 128, 68);
+  const tex = new THREE.CanvasTexture(cv); tex.anisotropy = 4;
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(15, 7.5), new THREE.MeshBasicMaterial({map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4}));
+  sign.geometry.rotateX(-Math.PI / 2);
+  sign.position.set(hx, groundH(hx, hz - 17) + 3.2, hz - 17); sign.renderOrder = 4; scene.add(sign);
+}
+// water in light blue — lakes lie FLAT at their lowest shore; rivers follow the ground
+{
+  const shapes = [];
+  for (const ring of DATA.water_rings){
+    const s = new THREE.Shape();
+    for (let i = 0; i < ring.length; i += 2){
+      const x = ring[i], y = -ring[i+1];
+      if (i === 0) s.moveTo(x, y); else s.lineTo(x, y);
+    }
+    const g = new THREE.ShapeGeometry(s);
+    g.rotateX(-Math.PI/2);
+    const p = g.getAttribute('position');
+    const hs = [];
+    for (let i = 0; i < p.count; i++) hs.push(groundH(p.getX(i), p.getZ(i)));
+    hs.sort((a, b) => a - b);
+    const mn = hs[Math.floor(hs.length * 0.02)];   // the flat level is the shore's own level - one low river-mouth point must not sink the whole lake
+    for (let i = 0; i < p.count; i++) p.setY(i, mn + 0.9);
+    shapes.push(g);
+  }
+  if (shapes.length) scene.add(new THREE.Mesh(mergeGeometries(shapes), new THREE.MeshBasicMaterial({color:0x7fd4ff, side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-3})));
+  const arr = DATA.water_lines, rpos = [];
+  for (let i = 0; i < arr.length; i += 4){
+    const ax = arr[i], az = arr[i+1], bx = arr[i+2], bz = arr[i+3];
+    const n = Math.max(1, Math.ceil(Math.hypot(bx-ax, bz-az) / 25));
+    for (let k = 0; k < n; k++){
+      const px = ax + (bx-ax)*k/n, pz = az + (bz-az)*k/n, qx = ax + (bx-ax)*(k+1)/n, qz = az + (bz-az)*(k+1)/n;
+      let dx = qx-px, dz = qz-pz;
+      const L = Math.hypot(dx, dz) || 1; dx /= L; dz /= L;
+      const vx = -dz*3, vz = dx*3;
+      const c1 = [px+vx, 0, pz+vz], c2 = [qx+vx, 0, qz+vz], c3 = [qx-vx, 0, qz-vz], c4 = [px-vx, 0, pz-vz];
+      for (const c of [c1, c2, c3, c4]) c[1] = groundH(c[0], c[2]) + 2.0;
+      rpos.push(...c1, ...c2, ...c3, ...c1, ...c3, ...c4);
+    }
+  }
+  if (rpos.length){
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(rpos), 3));
+    scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color:0x7fd4ff, side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-3})));
+  }
+}
+// street names — lying flat ON the street, riding its height
+{
+  const cache = new Map();
+  function namePlate(name){
+    if (cache.has(name)) return cache.get(name);
+    const fs = 100, pad = 34;
+    const meas = document.createElement('canvas').getContext('2d');
+    meas.font = '700 ' + fs + 'px system-ui, sans-serif';
+    const tw = Math.ceil(meas.measureText(name).width) + pad * 2;
+    const cv = document.createElement('canvas'); cv.width = tw; cv.height = 128;
+    const c2 = cv.getContext('2d');
+    c2.font = '700 ' + fs + 'px system-ui, sans-serif';
+    c2.textAlign = 'center'; c2.textBaseline = 'middle';
+    c2.lineWidth = 14; c2.strokeStyle = 'rgba(0,0,0,0.9)'; c2.lineJoin = 'round';
+    c2.strokeText(name, tw/2, 68);
+    c2.fillStyle = '#ffffff';
+    c2.fillText(name, tw/2, 68);
+    const tex = new THREE.CanvasTexture(cv); tex.anisotropy = 4;
+    const out = {tex, aspect: tw/128};
+    cache.set(name, out);
+    return out;
+  }
+  for (const [name, x, z, ang] of DATA.labels){
+    const {tex, aspect} = namePlate(name);
+    const H = 12.5;
+    const W0 = H * aspect, K = Math.min(1, 80 / W0);   // a name lives inside its own block - never across the crossing street
+    const geo = new THREE.PlaneGeometry(W0 * K, H * K);
+    geo.rotateX(-Math.PI/2); geo.rotateY(-ang);
+    const back = groundH(x - Math.cos(ang)*30, z - Math.sin(ang)*30);
+    const fwd = groundH(x + Math.cos(ang)*30, z + Math.sin(ang)*30);
+    geo.applyMatrix4(new THREE.Matrix4().makeRotationAxis(new THREE.Vector3(Math.sin(ang), 0, -Math.cos(ang)), Math.atan2(back - fwd, 60)));
+    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({map: tex, transparent: true, depthWrite: false, polygonOffset:true, polygonOffsetFactor:-4, polygonOffsetUnits:-5}));
+    m.position.set(x, groundH(x, z) + 3.5, z);
+    scene.add(m);
+  }
+}
+
+
+
+// ---------- the Google window: their public embed, living inside our world ----------
+const GLAT0 = 12.1450, GLON0 = -86.2750, GKX = 111320 * Math.cos(GLAT0 * Math.PI/180), GKY = 110540;
+let gOpen = false;
+function syncGoogle(tx, tz, dist){
+  if (!gOpen) return;
+  const lat = GLAT0 - tz / GKY, lon = GLON0 + tx / GKX;
+  const z = dist > 9000 ? 12 : dist > 4500 ? 13 : dist > 2200 ? 14 : dist > 1100 ? 15 : dist > 550 ? 16 : dist > 260 ? 17 : 18;
+  document.getElementById('gframe').src = 'https://maps.google.com/maps?q=' + lat.toFixed(6) + ',' + lon.toFixed(6) + '&z=' + z + '&output=embed';
+}
+
+
+// ---------- barrios: screen labels, like a real map ----------
+// constant size, always level, never two on top of each other;
+// they live only in the middle distance - far is the clean city, close is the streets
+let barriosOn = true;
+const PRIO = new Set((DATA.barrios_far || []).map(b => b[0]));
+const lblBox = document.getElementById('labels');
+const lblPool = [];
+const v3 = new THREE.Vector3();
+function updateBarrioLabels(camD, placed){
+  const show = barriosOn && camD > 1200 && camD < 6500;
+  if (!show) { for (const d of lblPool) d.style.display = 'none'; return; }
+  const t = controls.target;
+  const cand = [];
+  for (const [nm, x, z] of DATA.barrios){
+    const dx = x - t.x, dz = z - t.z;
+    if (dx*dx + dz*dz > camD * camD * 0.81) continue;
+    v3.set(x, groundH(x, z) + 30, z).project(camera);
+    if (v3.z > 1 || v3.x < -1.05 || v3.x > 1.05 || v3.y < -1.05 || v3.y > 1.05) continue;
+    cand.push({nm, sx: (v3.x * 0.5 + 0.5) * innerWidth, sy: (-v3.y * 0.5 + 0.5) * innerHeight,
+               pr: PRIO.has(nm) ? 0 : 1, d: dx*dx + dz*dz});
+  }
+  cand.sort((a, b) => a.pr - b.pr || a.d - b.d);
+  let n = 0;
+  for (const c of cand){
+    if (n >= 26) break;
+    const w = c.nm.length * 8.4 + 12, h = 20;
+    const box = {l: c.sx - w/2, r: c.sx + w/2, t: c.sy - h/2, b: c.sy + h/2};
+    if (placed.some(p => !(box.r < p.l || box.l > p.r || box.b < p.t || box.t > p.b))) continue;
+    placed.push(box);
+    let div = lblPool[n];
+    if (!div){ div = document.createElement('div'); div.className = 'blbl'; lblBox.appendChild(div); lblPool.push(div); }
+    div.textContent = c.nm.toUpperCase();
+    div.style.transform = 'translate(' + c.sx.toFixed(1) + 'px,' + c.sy.toFixed(1) + 'px) translate(-50%,-50%)';
+    div.style.display = 'block';
+    n++;
+  }
+  for (let i = n; i < lblPool.length; i++) lblPool[i].style.display = 'none';
+}
+
+const plPool = [];
+function updatePlaceLabels(camD, placed){
+  // the small squares speak when you come close - each one is a real named place
+  if (camD >= 1800) { for (const d of plPool) d.style.display = 'none'; return; }
+  const t = controls.target;
+  const cand = [];
+  for (const p of (DATA.places || [])){
+    if (p[4]) continue;
+    const x = p[2], z = p[3];
+    const dx = x - t.x, dz = z - t.z;
+    if (dx*dx + dz*dz > camD * camD * 0.81) continue;
+    v3.set(x, groundH(x, z) + 24, z).project(camera);
+    if (v3.z > 1 || v3.x < -1.05 || v3.x > 1.05 || v3.y < -1.05 || v3.y > 1.05) continue;
+    cand.push({nm: p[0], sx: (v3.x * 0.5 + 0.5) * innerWidth, sy: (-v3.y * 0.5 + 0.5) * innerHeight, d: dx*dx + dz*dz});
+  }
+  cand.sort((a, b) => a.d - b.d);
+  let n = 0;
+  for (const c of cand){
+    if (n >= 18) break;
+    const w = c.nm.length * 6.6 + 10, h = 17;
+    const box = {l: c.sx - w/2, r: c.sx + w/2, t: c.sy - h/2, b: c.sy + h/2};
+    if (placed.some(p => !(box.r < p.l || box.l > p.r || box.b < p.t || box.t > p.b))) continue;
+    placed.push(box);
+    let div = plPool[n];
+    if (!div){ div = document.createElement('div'); div.className = 'plbl'; lblBox.appendChild(div); plPool.push(div); }
+    div.textContent = c.nm;
+    div.style.transform = 'translate(' + c.sx.toFixed(1) + 'px,' + c.sy.toFixed(1) + 'px) translate(-50%,-50%)';
+    div.style.display = 'block';
+    n++;
+  }
+  for (let i = n; i < plPool.length; i++) plPool[i].style.display = 'none';
+}
+
+// ---------- fly-to places: tap a name, the camera goes there (no mouse work) ----------
+let fly = null;
+function flyTo(px, py, pz, tx, ty, tz){
+  riding = false;
+  controls.enabled = true;
+  document.getElementById('routes').style.display = 'none';
+  
+  fly = {t: 0, fp: camera.position.clone(), tp: new THREE.Vector3(px, py, pz),
+         ft: controls.target.clone(), tt: new THREE.Vector3(tx, ty, tz)};
+  controls.autoRotate = false;
+}
+canvas.addEventListener('pointerdown', () => { fly = null; });
+const VIEWS = [
+  ['El Lago',      () => flyTo(0, 1000, 2600, 0, 0, -5200)],
+  ['El Colegio',   () => { const y = groundH(-277, -1381); flyTo(-277+430, y+240, -1381+430, -277, y, -1381); }],
+  ['Tiscapa',      () => { const y = groundH(370, 30); flyTo(370+650, y+380, 30+650, 370, y, 30); }],
+  ['Las Sierras',  () => flyTo(0, 2700, 4200, 0, 700, 14500)],
+  ['HQ',      () => { const y = groundH(-967, -1677); flyTo(-967+380, y+210, -1677+380, -967, y, -1677); }],
+];
+function dolly(f){
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  camera.position.addScaledVector(dir, camera.position.distanceTo(controls.target) * f);
+}
+function spin(a){
+  const off = camera.position.clone().sub(controls.target);
+  const cs = Math.cos(a), sn = Math.sin(a);
+  const nx = off.x * cs - off.z * sn, nz = off.x * sn + off.z * cs;
+  camera.position.set(controls.target.x + nx, camera.position.y, controls.target.z + nz);
+}
+document.getElementById('bZoomIn').onclick = () => dolly(0.25);
+document.getElementById('bZoomOut').onclick = () => dolly(-0.3);
+document.getElementById('bRotL').onclick = () => spin(0.35);
+document.getElementById('bRotR').onclick = () => spin(-0.35);
+addEventListener('keydown', (e) => {
+  if (e.key === '+' || e.key === '=') dolly(0.25);
+  else if (e.key === '-' || e.key === '_') dolly(-0.3);
+  else if (e.key === 'ArrowLeft') spin(0.2);
+  else if (e.key === 'ArrowRight') spin(-0.2);
+});
+
+
+// ---------- double-click a point: the camera flies in close to exactly that spot ----------
+function pickPoint(e){
+  const r = canvas.getBoundingClientRect();
+  const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+  const ny = -((e.clientY - r.top) / r.height) * 2 + 1;
+  const v = new THREE.Vector3(nx, ny, 0.5).unproject(camera);
+  const dir = v.sub(camera.position).normalize();
+  const o = camera.position;
+  let t = 0, prev = 0;
+  for (let i = 0; i < 400; i++){
+    t += 20 + t * 0.06;
+    const px = o.x + dir.x * t, py = o.y + dir.y * t, pz = o.z + dir.z * t;
+    if (py <= groundH(px, pz)){
+      let a = prev, b = t;
+      for (let k = 0; k < 14; k++){
+        const m = (a + b) / 2;
+        const mx = o.x + dir.x * m, my = o.y + dir.y * m, mz = o.z + dir.z * m;
+        if (my <= groundH(mx, mz)) b = m; else a = m;
+      }
+      const tt = (a + b) / 2;
+      return new THREE.Vector3(o.x + dir.x * tt, o.y + dir.y * tt, o.z + dir.z * tt);
+    }
+    prev = t;
+    if (t > 45000) break;
+  }
+  return null;
+}
+canvas.addEventListener('dblclick', (e) => {
+  const p = pickPoint(e);
+  if (!p) return;
+  const dist = Math.max(140, camera.position.distanceTo(controls.target) * 0.30);
+  const dir = camera.position.clone().sub(p).normalize();
+  const dest = p.clone().addScaledVector(dir, dist);
+  dest.y = Math.max(dest.y, groundH(dest.x, dest.z) + 30);
+  flyTo(dest.x, dest.y, dest.z, p.x, p.y + 2, p.z);
+});
+
+// ride the avenues at street level
+const routesBar = document.getElementById('routes');
+let route = null, rideDist = 0, rideDir = 1, lookSm = null;
+const clock = new THREE.Clock();
+function setRoute(r, btn){
+  route = r; rideDist = 0; rideDir = 1; lookSm = null;
+  riding = true;
+  controls.enabled = false;
+  controls.autoRotate = false;
+  for (const b of routesBar.children) b.classList.remove('on');
+  if (btn) btn.classList.add('on');
+  
+}
+for (const r of DATA.routes){
+  const b = document.createElement('button');
+  b.textContent = r.name;
+  b.onclick = () => { routesBar.style.display = 'flex'; setRoute(r, b); };
+  routesBar.appendChild(b);
+}
+const rideStart = () => {
+  routesBar.style.display = 'flex';
+  if (!route && DATA.routes.length) setRoute(DATA.routes[0], routesBar.children[0]);
+  else if (route) setRoute(route, null);
+};
+function rideStep(dt){
+  if (!route) return;
+  const pts = route.pts;
+  const total = (pts.length - 1) * 12;
+  rideDist += rideDir * dt * 11;
+  if (rideDist >= total){ rideDist = total; rideDir = -1; }
+  if (rideDist <= 0){ rideDist = 0; rideDir = 1; }
+  const f = rideDist / 12, i = Math.min(pts.length - 2, Math.floor(f)), fr = f - i;
+  const x = pts[i][0] + (pts[i+1][0] - pts[i][0]) * fr;
+  const z = pts[i][1] + (pts[i+1][1] - pts[i][1]) * fr;
+  camera.position.set(x, groundH(x, z) + 2.4, z);
+  const ahead = Math.max(0, Math.min(total, rideDist + rideDir * 30));
+  const fa = ahead / 12, ia = Math.min(pts.length - 2, Math.floor(fa)), fra = fa - ia;
+  const lx = pts[ia][0] + (pts[ia+1][0] - pts[ia][0]) * fra;
+  const lz = pts[ia][1] + (pts[ia+1][1] - pts[ia][1]) * fra;
+  if (!lookSm) lookSm = new THREE.Vector3(lx, groundH(lx, lz) + 2.2, lz);
+  lookSm.lerp(new THREE.Vector3(lx, groundH(lx, lz) + 2.2, lz), 0.06);
+  camera.lookAt(lookSm);
+}
+
+function resize(){
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (fly){
+    fly.t += dt / 1.4;
+    const k = fly.t >= 1 ? 1 : (fly.t < 0.5 ? 2*fly.t*fly.t : 1 - Math.pow(-2*fly.t + 2, 2)/2);
+    camera.position.lerpVectors(fly.fp, fly.tp, k);
+    controls.target.lerpVectors(fly.ft, fly.tt, k);
+    if (fly.t >= 1) fly = null;
+    controls.update();
+  }
+  else if (riding) rideStep(dt);
+  else controls.update();
+  const camD = camera.position.distanceTo(controls.target);
+  lblBox.style.display = (barriosOn && camD > 1200 && camD < 6500) || camD < 1800 ? 'block' : 'none';
+  const framePlaced = [];
+  updateBarrioLabels(camD, framePlaced);
+  updatePlaceLabels(camD, framePlaced);
+  renderer.render(scene, camera);
+});
+</script>
+<div id="gpanel"><div id="ghead"><span>Google Maps</span><button id="gclose">\u2715</button></div><iframe id="gframe" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>
+<div id="labels"></div>
+</body>
+</html>
