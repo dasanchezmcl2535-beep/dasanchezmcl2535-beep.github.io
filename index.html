@@ -22,6 +22,23 @@
 .blbl{position:absolute; left:0; top:0; font:600 13px system-ui, sans-serif; letter-spacing:1.5px; white-space:nowrap; color:transparent; -webkit-text-stroke:1px rgba(219,227,234,.92); text-shadow:none}
 
 .plbl{position:absolute; left:0; top:0; font:600 12px system-ui, sans-serif; letter-spacing:.4px; white-space:nowrap; color:#f2e3b3; text-shadow:0 1px 3px rgba(0,0,0,.95), 0 0 7px rgba(0,0,0,.8); pointer-events:none}
+
+#hqwin{position:fixed;inset:0;display:none;flex-direction:column;background:rgba(4,5,7,.94);z-index:60}
+#hqmain{flex:1;display:flex;min-height:0}
+#hqbar{width:178px;flex:none;display:flex;flex-direction:column;gap:6px;padding:12px 10px;overflow-y:auto;background:#0b0d10;border-right:1px solid #2c3540}
+.hqfloor{display:flex;align-items:center;gap:9px;background:#14161c;border:1px solid #333a45;border-radius:10px;color:#e8e2d2;padding:11px 10px;font:600 13.5px system-ui,sans-serif;cursor:pointer;text-align:left}
+.hqfloor .fno{color:#c9962a;font:700 12px system-ui;min-width:14px;text-align:center}
+.hqfloor .fname{flex:1}
+.hqfloor .fdot{width:8px;height:8px;border-radius:50%;background:#3d9d63;flex:none}
+.hqfloor.active{background:#c9962a;border-color:#e9b949;color:#17130a}
+.hqfloor.active .fno{color:#17130a}
+#hqstage{flex:1;position:relative;min-width:0;background:#0a0d13}
+#hqstage-inner{position:absolute;inset:0}
+#hqstage-inner canvas{display:block}
+#hqfallback{position:absolute;inset:0;display:none;place-items:center;color:#e8e2d2;font:14px system-ui;padding:20px;text-align:center}
+#hqctl{display:flex;gap:8px;justify-content:center;padding:10px;background:#0b0d10;border-top:1px solid #2c3540}
+#hqctl button{background:#111;color:#eee;border:1px solid #444;border-radius:999px;padding:8px 15px;font:14px system-ui;cursor:pointer}
+@media (max-width:560px){ #hqbar{width:138px;padding:10px 7px} .hqfloor{font-size:12px;padding:10px 8px;gap:7px} }
 </style>
 </head>
 <body>
@@ -243,6 +260,7 @@ paintSquares(DATA.monuments, 15, 0xb07fe8, 3.0);    // monuments in violet (Davi
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
   scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color:0x3f8cff, side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:-3, polygonOffsetUnits:-4})));
 }
+const hqHitMeshes = [];
 {
   // HQ - mom's house, next to Billares Martín Saprisa (Google lists the billares at 12.160171, -86.283913 - her pin)
   const hx = -967, hz = -1677, gy = groundH(hx, hz);
@@ -259,6 +277,7 @@ paintSquares(DATA.monuments, 15, 0xb07fe8, 3.0);    // monuments in violet (Davi
   const sign = new THREE.Mesh(new THREE.PlaneGeometry(15, 7.5), new THREE.MeshBasicMaterial({map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4}));
   sign.geometry.rotateX(-Math.PI / 2);
   sign.position.set(hx, groundH(hx, hz - 17) + 3.2, hz - 17); sign.renderOrder = 4; scene.add(sign);
+  hqHitMeshes.push(base, roof, sign);
 }
 // water in light blue — lakes lie FLAT at their lowest shore; rivers follow the ground
 {
@@ -572,8 +591,752 @@ renderer.setAnimationLoop(() => {
   updatePlaceLabels(camD, framePlaced);
   renderer.render(scene, camera);
 });
+var HQF = [
+          { key: "master",     floor: 6, tab: "Master" },
+          { key: "marketing",  floor: 5, tab: "Marketing" },
+          { key: "finanzas",   floor: 4, tab: "Finanzas" },
+          { key: "operaciones", floor: 3, tab: "Operaciones" },
+          { key: "soporte",    floor: 2, tab: "Soporte" },
+          { key: "it",         floor: 1, tab: "IT & Seguridad" }
+        ];
+        var hqByKey = {};
+        HQF.forEach(function (f) { hqByKey[f.key] = f; });
+
+        /* Where each office stands on the floor (x, z, w, d).
+           North is -z (the top of the picture). One floor, seen from above at an angle. */
+        var HQZ = {
+          master:      { label: "MASTER",         x: -7.9, z: -5.6,  w: 5.4, d: 4.0 },
+          finanzas:    { label: "FINANZAS",       x: -7.9, z: -1.7,  w: 5.4, d: 3.4 },
+          marketing:   { label: "MARKETING",      x: -7.9, z: 1.9,   w: 5.4, d: 3.4 },
+          operaciones: { label: "OPERACIONES",    x: -7.9, z: 5.5,   w: 5.4, d: 3.4 },
+          it:          { label: "IT & SEGURIDAD", x: 8.6,  z: -2.5,  w: 4.0, d: 4.2 },
+          soporte:     { label: "SOPORTE",        x: -0.7, z: -6.6,  w: 8.4, d: 2.0 }
+        };
+        
+var hqGeoCache = {};
+        function hqBoxGeo(w, h, d) {
+          var k = w + "x" + h + "x" + d;
+          if (!hqGeoCache[k]) { hqGeoCache[k] = new THREE.BoxGeometry(w, h, d); }
+          return hqGeoCache[k];
+        }
+        var hqCylCache = {};
+        function hqCylGeo(r, h) {
+          var k = r + "x" + h;
+          if (!hqCylCache[k]) { hqCylCache[k] = new THREE.CylinderGeometry(r, r, h, 14); }
+          return hqCylCache[k];
+        }
+        var hqMatCache = {};
+        function hqMat(color, emissive) {
+          var k = color + "|" + (emissive || 0);
+          if (!hqMatCache[k]) {
+            hqMatCache[k] = new THREE.MeshLambertMaterial({ color: color });
+            if (emissive) { hqMatCache[k].emissive = new THREE.Color(emissive); }
+          }
+          return hqMatCache[k];
+        }
+        function hqBox(parent, w, h, d, color, x, y, z, emissive) {
+          var m = new THREE.Mesh(hqBoxGeo(w, h, d), hqMat(color, emissive));
+          m.position.set(x, y, z);
+          parent.add(m);
+          return m;
+        }
+        function hqCyl(parent, r, h, color, x, y, z, emissive) {
+          var m = new THREE.Mesh(hqCylGeo(r, h), hqMat(color, emissive));
+          m.position.set(x, y, z);
+          parent.add(m);
+          return m;
+        }
+
+        /* --- a name written on the floor: gold letters on a dark plaque --- */
+        function hqPlaque(text, w) {
+          var cv = document.createElement("canvas");
+          cv.width = 512; cv.height = 128;
+          var ctx = cv.getContext("2d");
+          ctx.fillStyle = "#171106";
+          ctx.fillRect(0, 0, 512, 128);
+          ctx.strokeStyle = "#e9b949";
+          ctx.lineWidth = 7;
+          ctx.strokeRect(9, 9, 494, 110);
+          ctx.fillStyle = "#e9b949";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          var size = text.length > 12 ? 44 : (text.length > 8 ? 54 : 66);
+          ctx.font = "800 " + size + "px Arial, sans-serif";
+          ctx.fillText(text, 256, 68);
+          var tex = new THREE.CanvasTexture(cv);
+          tex.anisotropy = 4;
+          var m = new THREE.Mesh(
+            new THREE.PlaneGeometry(w, w * 0.25),
+            new THREE.MeshBasicMaterial({ map: tex, transparent: false })
+          );
+          m.rotation.x = -Math.PI / 2;
+          return m;
+        }
+
+        /* --- a Minecraft-style figure: cube head, block body, dark suit, gold tie --- */
+        function hqFigure(c, seated) {
+          var g = new THREE.Group();
+          var skin = c.skin, hair = c.hair, shirt = c.shirt, pants = 0x14151a;
+          var baseY = seated ? 0.52 : 0.62;
+          var legL = new THREE.Group(), legR = new THREE.Group();
+          legL.position.set(-0.14, 0.62, 0); legR.position.set(0.14, 0.62, 0);
+          var ll = new THREE.Mesh(hqBoxGeo(0.24, 0.62, 0.26), hqMat(pants)); ll.position.y = -0.31; legL.add(ll);
+          var lr = new THREE.Mesh(hqBoxGeo(0.24, 0.62, 0.26), hqMat(pants)); lr.position.y = -0.31; legR.add(lr);
+          if (seated) { legL.rotation.x = legR.rotation.x = -1.35; }
+          g.add(legL); g.add(legR);
+          var body = new THREE.Mesh(hqBoxGeo(0.56, 0.72, 0.3), hqMat(shirt));
+          body.position.y = baseY + 0.36; g.add(body);
+          var chest = new THREE.Mesh(hqBoxGeo(0.24, 0.56, 0.02), hqMat(0xf2ecdd));
+          chest.position.set(0, baseY + 0.38, 0.16); g.add(chest);
+          var tie = new THREE.Mesh(hqBoxGeo(0.11, 0.44, 0.02), hqMat(0xe9b949, 0x6b4e08));
+          tie.position.set(0, baseY + 0.36, 0.18); g.add(tie);
+          var armL = new THREE.Group(), armR = new THREE.Group();
+          armL.position.set(-0.4, baseY + 0.66, 0); armR.position.set(0.4, baseY + 0.66, 0);
+          var al = new THREE.Mesh(hqBoxGeo(0.2, 0.66, 0.24), hqMat(shirt)); al.position.y = -0.3; armL.add(al);
+          var ar = new THREE.Mesh(hqBoxGeo(0.2, 0.66, 0.24), hqMat(shirt)); ar.position.y = -0.3; armR.add(ar);
+          var handL = new THREE.Mesh(hqBoxGeo(0.2, 0.14, 0.24), hqMat(skin)); handL.position.y = -0.68; armL.add(handL);
+          var handR = new THREE.Mesh(hqBoxGeo(0.2, 0.14, 0.24), hqMat(skin)); handR.position.y = -0.68; armR.add(handR);
+          if (c.mode === "walk") {
+            var cup = new THREE.Mesh(hqBoxGeo(0.13, 0.16, 0.13), hqMat(0xf2ecdd));
+            cup.position.set(0, -0.78, 0.06); armR.add(cup);
+          }
+          g.add(armL); g.add(armR);
+          var headG = new THREE.Group(); headG.position.y = baseY + 0.72;
+          var head = new THREE.Mesh(hqBoxGeo(0.52, 0.52, 0.52), hqMat(skin)); head.position.y = 0.26; headG.add(head);
+          var hairM = new THREE.Mesh(hqBoxGeo(0.56, 0.16, 0.56), hqMat(hair)); hairM.position.y = 0.48; headG.add(hairM);
+          var eyeL = new THREE.Mesh(hqBoxGeo(0.07, 0.09, 0.02), hqMat(0x1a1410)); eyeL.position.set(-0.12, 0.26, 0.27); headG.add(eyeL);
+          var eyeR = eyeL.clone(); eyeR.position.x = 0.12; headG.add(eyeR);
+          g.add(headG);
+          return { group: g, armL: armL, armR: armR, legL: legL, legR: legR, head: headG, mode: c.mode, phase: Math.random() * 6.28, seated: !!seated };
+        }
+
+        var SKINS = [0xc68850, 0xe0ac82, 0xd9a066, 0xb97f56, 0x8a5a34];
+        var HAIRS = [0x3a2410, 0x4a2c14, 0x2a1a0c, 0x54341a, 0x3a2410, 0x241608];
+        var SUITS = [0x232028, 0x1b1b21, 0x201d24];
+        var seedN = 0;
+        function hqCrewCfg(mode) {
+          seedN++;
+          return { shirt: SUITS[seedN % 3], skin: SKINS[seedN % 5], hair: HAIRS[seedN % 6], mode: mode };
+        }
+        function hqAddFigure(parent, actors, mode, seated, x, z, rotY) {
+          var fig = hqFigure(hqCrewCfg(mode), seated);
+          fig.group.position.set(x, 0.06, z);
+          fig.group.rotation.y = rotY;
+          parent.add(fig.group);
+          actors.push(fig);
+          return fig;
+        }
+
+        /* --- glass, wood, couches, lamps: the warm dressing --- */
+        var hqGlassCache = null;
+        function hqGlassMat() {
+          if (!hqGlassCache) {
+            hqGlassCache = new THREE.MeshLambertMaterial({ color: 0xa9cade, transparent: true, opacity: 0.15 });
+            hqGlassCache.emissive = new THREE.Color(0x1d3444);
+          }
+          return hqGlassCache;
+        }
+        function hqGlassPanel(parent, w, h, x, y, z, rotY) {
+          var m = new THREE.Mesh(hqBoxGeo(w, h, 0.05), hqGlassMat());
+          m.position.set(x, y, z);
+          m.rotation.y = rotY || 0;
+          parent.add(m);
+          return m;
+        }
+        function hqWoodFloor(parent, x, z, w, d) {
+          hqBox(parent, w - 0.06, 0.05, d - 0.06, 0x7d5026, x, 0.075, z);
+          hqBox(parent, w - 0.02, 0.018, d - 0.02, 0x8a5c2e, x, 0.1, z);
+          var n = Math.floor(d / 0.62);
+          for (var i = 1; i < n; i++) {
+            hqBox(parent, w - 0.12, 0.014, 0.04, 0x5f3a1a, x, 0.112, z - d / 2 + i * 0.62);
+          }
+        }
+        function hqCouch(parent, x, z, rotY, color) {
+          var c = new THREE.Group(); c.position.set(x, 0.08, z); c.rotation.y = rotY;
+          color = color || 0x3a2a18;
+          hqBox(c, 1.9, 0.42, 0.82, color, 0, 0.21, 0);
+          hqBox(c, 1.9, 0.66, 0.2, color, 0, 0.56, -0.33);
+          hqBox(c, 0.24, 0.34, 0.82, color, -0.86, 0.56, 0);
+          hqBox(c, 0.24, 0.34, 0.82, color, 0.86, 0.56, 0);
+          hqBox(c, 0.8, 0.1, 0.5, 0xc9962a, -0.42, 0.47, 0.05, 0x54420c);
+          hqBox(c, 0.8, 0.1, 0.5, 0x8a6a24, 0.42, 0.47, 0.05);
+          parent.add(c);
+          return c;
+        }
+        function hqDeskLamp(parent, x, y, z) {
+          hqBox(parent, 0.18, 0.05, 0.18, 0x54401f, x, y + 0.03, z);
+          hqBox(parent, 0.05, 0.4, 0.05, 0x54401f, x, y + 0.24, z);
+          hqBox(parent, 0.34, 0.18, 0.26, 0xffc873, x, y + 0.5, z + 0.05, 0xffb84d);
+        }
+        function hqSteam(parent, x, y, z, s) {
+          var m = new THREE.Mesh(hqBoxGeo(s, s * 1.5, s),
+            new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.3 }));
+          m.position.set(x, y, z);
+          parent.add(m);
+        }
+        function hqGlowRect(cx, cz, w, d) {
+          var glow = new THREE.Group();
+          var gm = new THREE.MeshBasicMaterial({ color: 0xe9b949, transparent: true, opacity: 0.95 });
+          function rail(w2, d2, rx, rz) {
+            var r = new THREE.Mesh(hqBoxGeo(w2, 0.07, d2), gm);
+            r.position.set(rx, 0.1, rz); glow.add(r);
+          }
+          rail(w + 0.25, 0.14, cx, cz - d / 2 - 0.05);
+          rail(w + 0.25, 0.14, cx, cz + d / 2 + 0.05);
+          rail(0.14, d + 0.25, cx - w / 2 - 0.05, cz);
+          rail(0.14, d + 0.25, cx + w / 2 + 0.05, cz);
+          glow.visible = false;
+          return glow;
+        }
+
+        /* --- a cubicle desk: black partitions, gold trim, lamp, screen, papers --- */
+        function hqDesk(parent, x, z, rotY, accent) {
+          var d = new THREE.Group(); d.position.set(x, 0, z); d.rotation.y = rotY;
+          hqBox(d, 2.3, 0.12, 1.05, 0x2a2115, 0, 0.78, 0);
+          hqBox(d, 0.12, 0.78, 0.95, 0x17130c, -1.05, 0.39, 0);
+          hqBox(d, 0.12, 0.78, 0.95, 0x17130c, 1.05, 0.39, 0);
+          hqBox(d, 2.42, 1.15, 0.08, 0x14100b, 0, 1.42, -0.56);
+          hqBox(d, 2.42, 0.07, 0.1, 0xc9962a, 0, 2.02, -0.56, 0x54420c);
+          hqBox(d, 0.08, 1.15, 1.15, 0x14100b, -1.17, 1.42, 0);
+          hqBox(d, 0.08, 1.15, 1.15, 0x14100b, 1.17, 1.42, 0);
+          hqBox(d, 0.08, 0.07, 1.19, 0xc9962a, -1.17, 2.02, 0, 0x54420c);
+          hqBox(d, 0.08, 0.07, 1.19, 0xc9962a, 1.17, 2.02, 0, 0x54420c);
+          /* glowing screen */
+          hqBox(d, 0.95, 0.62, 0.06, 0x0a0a0e, -0.35, 1.22, -0.28);
+          hqBox(d, 0.82, 0.5, 0.03, 0xffe9a0, -0.35, 1.22, -0.24, 0xffdf8a);
+          hqBox(d, 1.05, 0.05, 0.4, 0x22242c, -0.3, 0.87, 0.12);
+          /* warm desk lamp */
+          hqDeskLamp(d, 0.82, 0.84, -0.3);
+          /* paper sheets + a dressed corner */
+          hqBox(d, 0.5, 0.015, 0.36, 0xf2ecdd, 0.3, 0.85, 0.2);
+          hqBox(d, 0.44, 0.015, 0.32, 0xe8e2d2, -0.74, 0.85, 0.24);
+          hqBox(d, 0.3, 0.22, 0.3, accent, 0.6, 0.95, 0.3);
+          parent.add(d);
+          var ch = new THREE.Group(); ch.position.set(x, 0, z); ch.rotation.y = rotY;
+          ch.translateZ(0.95);
+          hqBox(ch, 0.62, 0.1, 0.58, 0x33333c, 0, 0.5, 0);
+          hqBox(ch, 0.62, 0.85, 0.1, 0x33333c, 0, 0.95, 0.26);
+          parent.add(ch);
+        }
+
+        /* --- a small office desk for the side rooms --- */
+        function hqOfficeDesk(parent, x, z, rotY) {
+          var d = new THREE.Group(); d.position.set(x, 0, z); d.rotation.y = rotY;
+          hqBox(d, 1.9, 0.12, 0.9, 0x2a2115, 0, 0.78, 0);
+          hqBox(d, 1.94, 0.06, 0.94, 0xc9962a, 0, 0.86, 0, 0x54420c);
+          hqBox(d, 0.12, 0.78, 0.8, 0x17130c, -0.85, 0.39, 0);
+          hqBox(d, 0.12, 0.78, 0.8, 0x17130c, 0.85, 0.39, 0);
+          hqBox(d, 0.85, 0.55, 0.06, 0x0a0a0e, 0, 1.18, -0.2);
+          hqBox(d, 0.72, 0.42, 0.03, 0xffe9a0, 0, 1.18, -0.16, 0xffdf8a);
+          hqBox(d, 0.9, 0.05, 0.36, 0x22242c, 0, 0.87, 0.14);
+          parent.add(d);
+          hqBox(parent, 0.6, 0.1, 0.55, 0x2c2c34, x + Math.sin(rotY) * 0.85, 0.5, z + Math.cos(rotY) * 0.85);
+        }
+
+        function hqPlant(parent, x, z) {
+          hqBox(parent, 0.42, 0.4, 0.42, 0x8a5a34, x, 0.2, z);
+          hqBox(parent, 0.62, 0.55, 0.62, 0x3d9d63, x, 0.68, z);
+          hqBox(parent, 0.4, 0.35, 0.4, 0x4cc47c, x, 1.05, z);
+        }
+
+        /* --- an office: wood floor, GLASS walls with gold rails, name on the floor --- */
+        function hqRoom(parent, zone, openSide) {
+          var x0 = zone.x - zone.w / 2, x1 = zone.x + zone.w / 2;
+          var z0 = zone.z - zone.d / 2, z1 = zone.z + zone.d / 2;
+          var H = 2.2;
+          hqWoodFloor(parent, zone.x, zone.z, zone.w, zone.d);
+          /* glass on the north and south faces, gold rails top and bottom */
+          [z0, z1].forEach(function (pz) {
+            hqGlassPanel(parent, zone.w, H, zone.x, H / 2 + 0.1, pz);
+            hqBox(parent, zone.w, 0.09, 0.1, 0xc9962a, zone.x, H + 0.16, pz, 0x54420c);
+            hqBox(parent, zone.w, 0.07, 0.1, 0x8a6a24, zone.x, 0.13, pz);
+            hqBox(parent, 0.09, H, 0.09, 0x8a6a24, x0, H / 2 + 0.1, pz);
+            hqBox(parent, 0.09, H, 0.09, 0x8a6a24, x1, H / 2 + 0.1, pz);
+          });
+          /* glass on the closed side wall */
+          var cx = openSide === "east" ? x0 : x1;
+          hqGlassPanel(parent, zone.d, H, cx, H / 2 + 0.1, zone.z, Math.PI / 2);
+          hqBox(parent, 0.1, 0.09, zone.d, 0xc9962a, cx, H + 0.16, zone.z, 0x54420c);
+          hqBox(parent, 0.1, 0.07, zone.d, 0x8a6a24, cx, 0.13, zone.z);
+          /* gold threshold where the office opens to the aisle */
+          var tx = openSide === "east" ? x1 : x0;
+          hqBox(parent, 0.16, 0.03, zone.d - 0.5, 0xc9962a, tx, 0.09, zone.z, 0x54420c);
+          /* the name, written on the room's floor */
+          var plaque = hqPlaque(zone.label, Math.min(3.1, zone.w - 1.1));
+          plaque.position.set(zone.x, 0.12, z1 - 0.62);
+          parent.add(plaque);
+          /* the highlight frame, lit when this office is picked on the left bar */
+          var glow = hqGlowRect(zone.x, zone.z, zone.w, zone.d);
+          parent.add(glow);
+          return glow;
+        }
+
+        /* ================= build the one floor =================
+           The archived picture, built to measure:
+           · glass walls all around, night city glowing outside
+           · near-black marble floor with a thin GOLD grid
+           · FRONT DESK across the top: U-shaped counter, three screens,
+             Soporte seated behind her, gold runner carpet in front
+           · BIG OFFICE top-left (Master): glass, wood floor, big desk with
+             a warm lamp, a couch, a shelf wall — and the BAR along its wall
+           · THREE glass offices down the left: Finanzas, Marketing, Operaciones
+           · IT & SEGURIDAD on the right with her server racks
+           · the crew's dressed cubicles working the middle, two more desks
+             along the top-right wall
+           · the CAFETERIA bottom-right: kitchen counter, steaming coffee
+             machine, open fridge full of food, round table, four seated
+           Every office carries its name written in gold on its floor. */
+        function hqBuildFloor() {
+          var g = new THREE.Group();
+          var actors = [];
+          hqAllActors = actors;
+          hqZoneGlows = {};
+
+          /* slab: near-black marble, thin gold grid lines catching the light */
+          hqBox(g, 22.4, 0.4, 16.4, 0x241b10, 0, -0.2, 0);
+          hqBox(g, 21.9, 0.06, 15.9, 0x171208, 0, 0.03, 0);
+          var gi;
+          for (gi = -9.9; gi <= 9.91; gi += 2.2) { hqBox(g, 0.035, 0.014, 15.9, 0xc9962a, gi, 0.068, 0, 0x54420c); }
+          for (gi = -7.7; gi <= 7.71; gi += 2.2) { hqBox(g, 21.9, 0.014, 0.035, 0xc9962a, 0, 0.068, gi, 0x54420c); }
+
+          /* warm pools of light over the floor */
+          [[-0.7, -6.4], [-7.9, -5.4], [-0.6, 1.2], [8.1, 3.9], [8.6, -2.5]].forEach(function (p) {
+            var pl = new THREE.PointLight(0xffc873, 7, 19, 1.6);
+            pl.position.set(p[0], 3.2, p[1]);
+            g.add(pl);
+          });
+
+          /* glass perimeter, gold mullions — and the night city outside */
+          (function () {
+            var H = 3.4, mx, mz;
+            [-8.05, 8.05].forEach(function (pz) {
+              hqGlassPanel(g, 22.4, H, 0, H / 2 + 0.1, pz);
+              hqBox(g, 22.4, 0.12, 0.14, 0xc9962a, 0, H + 0.16, pz, 0x54420c);
+              for (mx = -11.2; mx <= 11.21; mx += 3.73) { hqBox(g, 0.12, H, 0.12, 0x8a6a24, mx, H / 2 + 0.1, pz); }
+            });
+            [-11.05, 11.05].forEach(function (px) {
+              hqGlassPanel(g, 16.4, H, px, H / 2 + 0.1, 0, Math.PI / 2);
+              hqBox(g, 0.14, 0.12, 16.4, 0xc9962a, px, H + 0.16, 0, 0x54420c);
+              for (mz = -8.2; mz <= 8.21; mz += 4.1) { hqBox(g, 0.12, H, 0.12, 0x8a6a24, px, H / 2 + 0.1, mz); }
+            });
+            hqBox(g, 110, 0.1, 110, 0x0a0f16, 0, -0.46, 0);
+            var cityCols = [0xffd98a, 0xbfd9e8, 0xffe9a0, 0xf2c48a];
+            var seed = 7;
+            function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+            for (var i = 0; i < 26; i++) {
+              var ang = rnd() * Math.PI * 2, rad = 21 + rnd() * 17;
+              var bx = Math.cos(ang) * rad, bz = Math.sin(ang) * rad * 0.78;
+              var bw = 2.4 + rnd() * 2.2, bd = 2.4 + rnd() * 2.2, bh = 3 + rnd() * 7.5;
+              var bc = cityCols[i % 4];
+              hqBox(g, bw, bh, bd, 0x11161f, bx, bh / 2 - 0.4, bz);
+              hqBox(g, bw * 0.68, bh * 0.7, 0.08, bc, bx, bh * 0.52, bz + bd / 2 + 0.04, bc);
+              hqBox(g, bw * 0.68, bh * 0.7, 0.08, bc, bx, bh * 0.52, bz - bd / 2 - 0.04, bc);
+            }
+          })();
+
+          /* ---------- FRONT DESK — U-shaped, three screens, Soporte behind ---------- */
+          (function () {
+            /* gold runner carpet in front of the desk */
+            hqBox(g, 3.7, 0.02, 3.5, 0xc9962a, -0.7, 0.062, -3.85, 0x54420c);
+            hqBox(g, 3.35, 0.032, 3.15, 0x6d5510, -0.7, 0.07, -3.85);
+            var fd = new THREE.Group(); fd.position.set(-0.7, 0, -6.55);
+            hqBox(fd, 7.6, 1.05, 0.95, 0x1d1508, 0, 0.55, 0);
+            hqBox(fd, 7.8, 0.1, 1.15, 0xc9962a, 0, 1.12, 0, 0x54420c);
+            hqBox(fd, 7.6, 0.16, 0.06, 0xe9b949, 0, 0.35, 0.5, 0x6b4e08);
+            [-3.55, 3.55].forEach(function (rx) {
+              hqBox(fd, 0.95, 1.05, 1.9, 0x1d1508, rx, 0.55, 0.9);
+              hqBox(fd, 1.15, 0.1, 2.1, 0xc9962a, rx, 1.12, 0.9, 0x54420c);
+            });
+            [-2.3, 0, 2.3].forEach(function (sx) {
+              hqBox(fd, 1.2, 0.74, 0.07, 0x0a0a0e, sx, 1.55, -0.15);
+              hqBox(fd, 1.05, 0.6, 0.03, 0xffe9a0, sx, 1.55, -0.1, 0xffdf8a);
+              hqBox(fd, 0.16, 0.36, 0.16, 0x22242c, sx, 1.28, -0.15);
+            });
+            g.add(fd);
+            /* Soporte: one seated at the center screen, two more with headsets */
+            var c1 = hqAddFigure(g, actors, "type", true, -0.7, -7.35, 0);
+            hqBox(c1.group, 0.6, 0.09, 0.6, 0x14161c, 0, 1.62, 0);
+            var s2 = hqAddFigure(g, actors, "talk", false, -3.2, -7.3, 0.3);
+            hqBox(s2.group, 0.6, 0.09, 0.6, 0x14161c, 0, 1.62, 0);
+            var s3 = hqAddFigure(g, actors, "nod", false, 1.9, -7.3, -0.3);
+            hqBox(s3.group, 0.6, 0.09, 0.6, 0x14161c, 0, 1.62, 0);
+            var pl = hqPlaque("SOPORTE", 3.3);
+            pl.position.set(-0.7, 0.09, -5.2);
+            g.add(pl);
+            hqZoneGlows.soporte = hqGlowRect(-0.7, -6.55, 8.6, 2.6);
+            g.add(hqZoneGlows.soporte);
+          })();
+
+          /* ---------- THE BIG OFFICE, top-left — the Master's, with the BAR ---------- */
+          (function () {
+            var z = HQZ.master;
+            hqZoneGlows.master = hqRoom(g, z, "east");
+            /* the big desk under the north glass, warm lamp, the Master seated */
+            hqBox(g, 3.1, 0.14, 1.3, 0x8a6a24, -8.3, 0.82, -6.9, 0x33270c);
+            hqBox(g, 0.14, 0.82, 1.15, 0x17130c, -9.7, 0.41, -6.9);
+            hqBox(g, 0.14, 0.82, 1.15, 0x17130c, -6.9, 0.41, -6.9);
+            hqBox(g, 1.05, 0.64, 0.06, 0x0a0a0e, -8.6, 1.28, -7.22);
+            hqBox(g, 0.9, 0.5, 0.03, 0xffe9a0, -8.6, 1.28, -7.17, 0xffdf8a);
+            hqBox(g, 0.5, 0.015, 0.36, 0xf2ecdd, -7.6, 0.9, -6.7);
+            hqDeskLamp(g, -7.15, 0.89, -7.15);
+            hqBox(g, 0.7, 0.95, 0.12, 0x2c2c34, -8.3, 0.5, -5.8);
+            hqAddFigure(g, actors, "type", true, -8.3, -6.0, Math.PI);
+            /* shelf wall along the north glass, east end */
+            hqBox(g, 1.5, 2.0, 0.3, 0x241a0e, -6.2, 1.0, -7.38);
+            [0.55, 1.1, 1.65].forEach(function (sy) {
+              hqBox(g, 1.4, 0.05, 0.34, 0xc9962a, -6.2, sy, -7.38, 0x54420c);
+            });
+            var bookCols = [0xd95763, 0xe9b949, 0x3d9d63, 0x7a4fa3, 0xf2ecdd, 0xd95763, 0xe9b949, 0x3d9d63];
+            bookCols.forEach(function (bc, i) {
+              hqBox(g, 0.14, 0.38, 0.2, bc, -6.82 + (i % 4) * 0.34, 0.79 + Math.floor(i / 4) * 0.55, -7.38);
+            });
+            /* the couch, a figure resting on it */
+            hqCouch(g, -6.55, -4.1, Math.PI, 0x3a2a18);
+            var cf = hqAddFigure(g, actors, "nod", true, -6.55, -4.1, Math.PI);
+            cf.group.position.y = 0.44;
+            /* THE BAR — along the west wall: gold-topped counter, 3 stools, bottles */
+            hqBox(g, 0.8, 1.04, 3.2, 0x2a1e0c, -10.15, 0.52, -5.7);
+            hqBox(g, 0.98, 0.09, 3.4, 0xc9962a, -10.15, 1.09, -5.7, 0x54420c);
+            hqBox(g, 0.06, 0.16, 2.9, 0xe9b949, -9.72, 0.35, -5.7, 0x6b4e08);
+            [-6.6, -5.6, -4.6].forEach(function (sz) {
+              hqCyl(g, 0.27, 0.09, 0x8a6a24, -9.3, 0.66, sz, 0x33270c);
+              hqCyl(g, 0.09, 0.62, 0x2c2c34, -9.3, 0.31, sz);
+            });
+            hqBox(g, 0.22, 0.07, 2.6, 0x54401f, -10.48, 1.66, -5.7);
+            var bottleCols = [0xe9b949, 0x3d9d63, 0xd95763, 0xe9b949, 0x7a4fa3, 0x3d9d63];
+            bottleCols.forEach(function (bc, i) {
+              hqBox(g, 0.15, 0.42, 0.15, bc, -10.48, 1.91, -6.75 + i * 0.42, bc);
+            });
+            hqAddFigure(g, actors, "talk", false, -9.35, -3.95, -2.2);
+          })();
+
+          /* ---------- THREE OFFICES down the left: Finanzas, Marketing, Operaciones ---------- */
+          function sideOffice(key, dress) {
+            var z = HQZ[key];
+            hqZoneGlows[key] = hqRoom(g, z, "east");
+            hqOfficeDesk(g, z.x - 0.6, z.z - 0.85, 0);
+            hqAddFigure(g, actors, "type", true, z.x - 0.6, z.z, Math.PI);
+            hqCouch(g, z.x + 1.55, z.z + 1.0, Math.PI, 0x2e2118);
+            var cf = hqAddFigure(g, actors, "nod", true, z.x + 1.55, z.z + 1.0, Math.PI);
+            cf.group.position.y = 0.44;
+            if (dress) { dress(z); }
+          }
+          sideOffice("finanzas", function (z) {
+            /* her climbing chart on the north glass + coin stacks */
+            var cz = z.z - z.d / 2 + 0.12;
+            hqBox(g, 3.2, 1.6, 0.08, 0xf2ecdd, z.x - 0.5, 2.0, cz);
+            [0.4, 0.75, 0.6, 1.1, 1.35].forEach(function (bh, i) {
+              hqBox(g, 0.4, bh, 0.05, 0xe9b949, z.x - 1.75 + i * 0.6, 1.35 + bh / 2, cz + 0.07, 0x6b4e08);
+            });
+            [0, 1, 2].forEach(function (i) {
+              hqCyl(g, 0.21, 0.09, 0xe9b949, z.x + 2.3, 0.2 + i * 0.1, z.z - 0.95, 0x8a6a10);
+              hqCyl(g, 0.21, 0.09, 0xe9b949, z.x + 2.68, 0.2 + (i % 2) * 0.1, z.z - 0.95, 0x8a6a10);
+            });
+            hqBox(g, 1.05, 0.6, 0.5, 0x2c2c34, z.x + 2.45, 0.31, z.z + 0.1);
+          });
+          sideOffice("marketing", function (z) {
+            /* campaign boards on the north glass */
+            var cz = z.z - z.d / 2 + 0.12;
+            [[z.x - 1.55, 0xc9962a], [z.x + 0.75, 0xe9b949]].forEach(function (p) {
+              hqBox(g, 1.7, 1.15, 0.08, 0xf2ecdd, p[0], 1.95, cz);
+              hqBox(g, 1.3, 0.75, 0.05, p[1], p[0], 1.95, cz + 0.06, p[1]);
+            });
+            hqAddFigure(g, actors, "point", false, z.x + 1.3, z.z - 0.4, Math.PI - 0.4);
+          });
+          sideOffice("operaciones", function (z) {
+            /* the map table, pins standing on her */
+            hqBox(g, 2.4, 0.14, 1.2, 0x22242c, z.x + 1.35, 0.9, z.z - 0.8);
+            hqBox(g, 0.12, 0.85, 1.0, 0x17130c, z.x + 0.35, 0.43, z.z - 0.8);
+            hqBox(g, 0.12, 0.85, 1.0, 0x17130c, z.x + 2.35, 0.43, z.z - 0.8);
+            hqBox(g, 2.1, 0.05, 0.95, 0x274b61, z.x + 1.35, 1.0, z.z - 0.8, 0x162c3a);
+            hqBox(g, 0.24, 0.3, 0.24, 0xe9b949, z.x + 0.75, 1.18, z.z - 1.05, 0xe9b949);
+            hqBox(g, 0.24, 0.3, 0.24, 0xd95763, z.x + 1.95, 1.18, z.z - 0.55, 0xd95763);
+          });
+
+          /* ---------- IT & SEGURIDAD, right side: server racks, green LEDs ---------- */
+          (function () {
+            var z = HQZ.it;
+            hqZoneGlows.it = hqRoom(g, z, "west");
+            hqOfficeDesk(g, 7.3, -3.6, 0);
+            hqAddFigure(g, actors, "type", true, 7.3, -2.75, Math.PI);
+            [-3.5, -1.5].forEach(function (rz) {
+              hqBox(g, 0.85, 2.5, 1.7, 0x171a20, 9.95, 1.25, rz);
+              for (var r = 0; r < 5; r++) {
+                hqBox(g, 0.06, 0.15, 1.4, 0x4cc47c, 9.5, 0.45 + r * 0.45, rz, 0x1d5c33);
+              }
+            });
+            hqAddFigure(g, actors, "point", false, 8.85, -2.5, Math.PI / 2);
+            hqPlant(g, 6.95, -0.85);
+          })();
+
+          /* ---------- two more desks along the top-right wall ---------- */
+          (function () {
+            hqDesk(g, 5.0, -6.75, 0, 0xc9962a);
+            hqAddFigure(g, actors, "type", true, 5.0, -5.8, Math.PI);
+            hqDesk(g, 8.3, -6.75, 0, 0xc9962a);
+            hqAddFigure(g, actors, "type", true, 8.3, -5.8, Math.PI);
+          })();
+
+          /* ---------- the crew's cubicles, working the middle ---------- */
+          (function () {
+            var cols = [-3.1, 1.9];
+            var pairZ = [-1.4, 2.4, 6.2];
+            cols.forEach(function (cx, ci) {
+              pairZ.forEach(function (pz, ri) {
+                if (ci === 1 && ri === 2) { return; }
+                hqDesk(g, cx, pz, 0, 0xc9962a);
+                hqDesk(g, cx, pz - 1.12, Math.PI, 0xc9962a);
+                if ((ri + ci) % 3 !== 2) { hqAddFigure(g, actors, "type", true, cx, pz + 0.95, Math.PI); }
+                if ((ri + ci) % 4 !== 3) { hqAddFigure(g, actors, "type", true, cx, pz - 2.07, 0); }
+              });
+            });
+            hqPlant(g, 5.2, 7.45);
+            hqPlant(g, -5.0, 7.5);
+            hqPlant(g, 5.15, -4.95);
+            /* two walkers on the aisle, coffee in hand */
+            var w1 = hqAddFigure(g, actors, "walk", false, -4.9, -4.6, 0);
+            w1.path = [[-4.9, -4.6], [4.9, -4.6], [4.9, 6.9], [-4.9, 6.9]];
+            w1.wp = 1; w1.speed = 1.5;
+            var w2 = hqAddFigure(g, actors, "walk", false, 4.9, 6.9, 0);
+            w2.path = [[4.9, 6.9], [-4.9, 6.9], [-4.9, -4.6], [4.9, -4.6]];
+            w2.wp = 1; w2.speed = 1.2;
+          })();
+
+          /* ---------- THE CAFETERIA, bottom-right ---------- */
+          (function () {
+            hqWoodFloor(g, 8.1, 3.9, 5.0, 7.2);
+            hqBox(g, 5.0, 0.03, 0.14, 0xc9962a, 8.1, 0.09, 0.32, 0x54420c);
+            var pl = hqPlaque("CAFETERIA", 2.9);
+            pl.position.set(6.55, 0.1, 7.3);
+            g.add(pl);
+            /* kitchen counter along the top wall: sink, coffee machine, cups */
+            hqBox(g, 4.6, 0.95, 0.85, 0x3a2f1c, 8.1, 0.48, 0.85);
+            hqBox(g, 4.8, 0.09, 1.0, 0xc9962a, 8.1, 1.0, 0.85, 0x54420c);
+            hqBox(g, 1.1, 0.06, 0.55, 0x14161c, 6.85, 1.06, 0.85);
+            hqBox(g, 0.08, 0.42, 0.08, 0x9aa0a8, 6.85, 1.26, 0.58);
+            hqBox(g, 0.5, 0.05, 0.08, 0x9aa0a8, 6.85, 1.45, 0.72);
+            hqBox(g, 0.72, 0.62, 0.55, 0x22242c, 8.65, 1.36, 0.85);
+            hqBox(g, 0.52, 0.1, 0.4, 0xd95763, 8.65, 1.72, 0.85, 0xd95763);
+            hqBox(g, 0.3, 0.14, 0.3, 0xf2ecdd, 8.65, 1.12, 0.85);
+            hqSteam(g, 8.65, 2.05, 0.85, 0.16);
+            hqSteam(g, 8.55, 2.35, 0.8, 0.22);
+            hqSteam(g, 8.72, 2.68, 0.9, 0.3);
+            [[7.55, 0.75], [9.55, 0.95], [9.95, 0.7]].forEach(function (cp) {
+              hqCyl(g, 0.09, 0.12, 0xf2ecdd, cp[0], 1.11, cp[1]);
+            });
+            hqBox(g, 3.4, 0.07, 0.3, 0x54401f, 8.1, 2.0, 0.55);
+            [0xd95763, 0xe9b949, 0x3d9d63, 0xf2ecdd].forEach(function (bc, i) {
+              hqBox(g, 0.22, 0.4, 0.22, bc, 6.9 + i * 0.8, 2.24, 0.55, bc);
+            });
+            hqAddFigure(g, actors, "talk", false, 7.0, 2.05, Math.PI);
+            /* the fridge on the right wall, door open, food glowing inside */
+            hqBox(g, 0.85, 1.95, 1.05, 0xd8d2c2, 10.05, 0.98, 3.4);
+            hqBox(g, 0.34, 1.6, 0.85, 0xffe9a0, 9.72, 1.0, 3.4, 0xffdf8a);
+            var foodCols = [0xd95763, 0x3d9d63, 0xe9b949, 0xf2ecdd, 0x7a4fa3, 0xd95763];
+            foodCols.forEach(function (fc, i) {
+              hqBox(g, 0.4, 0.2, 0.26, fc, 9.55, 0.5 + Math.floor(i / 2) * 0.52, 3.22 + (i % 2) * 0.38, fc);
+            });
+            var door = hqBox(g, 0.06, 1.85, 0.95, 0xcfc8b4, 9.3, 0.95, 2.72);
+            door.rotation.y = 0.85;
+            /* the round table, four figures seated, plates and cups on top */
+            hqCyl(g, 1.2, 0.09, 0x8a6a24, 8.0, 0.76, 4.9, 0x33270c);
+            hqCyl(g, 0.14, 0.72, 0x2c2c34, 8.0, 0.38, 4.9);
+            hqCyl(g, 0.5, 0.07, 0x2c2c34, 8.0, 0.04, 4.9);
+            var seats = [[0, -1.55], [0, 1.55], [-1.55, 0], [1.55, 0]];
+            seats.forEach(function (s, i) {
+              hqBox(g, 0.58, 0.09, 0.52, 0x2c2c34, 8.0 + s[0], 0.48, 4.9 + s[1]);
+              hqAddFigure(g, actors, i % 2 ? "nod" : "talk", true, 8.0 + s[0], 4.9 + s[1], Math.atan2(-s[0], -s[1]));
+              var pa = Math.atan2(s[1], s[0]);
+              hqCyl(g, 0.24, 0.03, 0xf2ecdd, 8.0 + Math.cos(pa) * 0.68, 0.83, 4.9 + Math.sin(pa) * 0.68);
+              hqCyl(g, 0.08, 0.11, 0xe9b949, 8.0 + Math.cos(pa + 0.7) * 0.45, 0.86, 4.9 + Math.sin(pa + 0.7) * 0.45, 0x6b4e08);
+            });
+            hqPlant(g, 5.95, 1.75);
+          })();
+
+          return g;
+        }
+
+        
+function applyGlow() {
+          Object.keys(hqZoneGlows).forEach(function (k) { hqZoneGlows[k].visible = (k === hqCurrentKey); });
+          var z = HQZ[hqCurrentKey];
+          if (z) { hqWorldTX = -z.x * 0.16; hqWorldTZ = -z.z * 0.1; }
+        }
+
+function hqAnimateActor(a, t) {
+          if (hqReduced) { t = 0; }
+          if (!a.group) { return; }
+          var p = a.phase;
+          if (a.mode === "type") {
+            a.armL.rotation.x = -1.25 + Math.sin(t * 9 + p) * 0.16;
+            a.armR.rotation.x = -1.25 + Math.sin(t * 9 + p + 2.4) * 0.16;
+            a.head.rotation.x = 0.18 + Math.sin(t * 9 + p) * 0.02;
+            a.head.rotation.y = Math.sin(t * 0.6 + p) * 0.08;
+          } else if (a.mode === "talk") {
+            a.armR.rotation.x = -0.4;
+            a.armR.rotation.z = -0.5 + Math.sin(t * 2.6 + p) * 0.35;
+            a.armL.rotation.x = -0.25 + Math.sin(t * 1.8 + p) * 0.08;
+            a.head.rotation.y = Math.sin(t * 0.9 + p) * 0.22;
+          } else if (a.mode === "point") {
+            a.armR.rotation.x = -1.9;
+            a.armR.rotation.z = -0.25 + Math.sin(t * 1.6 + p) * 0.07;
+            a.armL.rotation.x = -0.15;
+            a.head.rotation.y = -0.25 + Math.sin(t * 0.7 + p) * 0.06;
+          } else if (a.mode === "nod") {
+            a.armL.rotation.x = a.seated ? -0.7 : -1.2 + Math.sin(t * 7 + p) * 0.12;
+            a.armR.rotation.x = a.seated ? -0.7 : -1.2 + Math.sin(t * 7 + p + 2) * 0.12;
+            a.head.rotation.x = 0.22 + Math.abs(Math.sin(t * 1.4 + p)) * 0.1;
+          } else if (a.mode === "walk" && a.path) {
+            var target = a.path[a.wp];
+            var dx = target[0] - a.group.position.x, dz = target[1] - a.group.position.z;
+            var dist = Math.sqrt(dx * dx + dz * dz);
+            if (dist < 0.15) { a.wp = (a.wp + 1) % a.path.length; }
+            else {
+              var step = Math.min(dist, a.speed * 0.016);
+              a.group.position.x += (dx / dist) * step;
+              a.group.position.z += (dz / dist) * step;
+              a.group.rotation.y = Math.atan2(dx, dz);
+            }
+            var sw = Math.sin(t * 8 + p) * 0.55;
+            a.legL.rotation.x = sw; a.legR.rotation.x = -sw;
+            a.armL.rotation.x = -sw * 0.8; a.armR.rotation.x = sw * 0.8;
+            a.group.position.y = 0.06 + Math.abs(Math.sin(t * 8 + p)) * 0.04;
+          }
+        }
+
+/* ================= HQ INTERIOR — the archived floor, inside the map =================
+   One window only (David's law): tap the gold HQ house and this window opens;
+   tap another office in the left bar and the SAME window changes; the arrow
+   closes her and the map is back. The floor code above is grafted mechanically
+   from David's saved design file (hq/hq-offices-design-2026-12-06.html). */
+const hqReduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+let hqRen = null, hqScene = null, hqCam = null, hqWorldGroup = null, hqClock = null;
+let hqAllActors = [], hqZoneGlows = {};
+let hqCurrentKey = "master";
+let hqWorldTX = 0, hqWorldTZ = 0;
+let hqCamDist = 26.5, hqRotY = 0.5, hqTargetRotY = 0.5; const hqTiltX = 1.02;
+let hqStageReady = false, hqGlFailed = false, hqOpen = false;
+const hqStageEl = document.getElementById('hqstage');
+const hqStageInner = document.getElementById('hqstage-inner');
+
+HQF.forEach(function (f) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'hqfloor'; b.setAttribute('data-floor', f.key);
+  b.innerHTML = '<span class="fno">' + f.floor + '</span><span class="fname">' + f.tab + '</span><span class="fdot"></span>';
+  b.addEventListener('click', function () { hqSwitch(f.key); });
+  document.getElementById('hqbar').appendChild(b);
+});
+function hqSyncBar() {
+  document.querySelectorAll('.hqfloor').forEach(function (b) {
+    b.classList.toggle('active', b.getAttribute('data-floor') === hqCurrentKey);
+  });
+}
+function hqSwitch(key) {
+  if (!hqByKey[key]) return;
+  hqCurrentKey = key;
+  hqSyncBar();
+  if (hqStageReady) { hqApplyGlow(); hqTargetRotY = 0.5 + (hqByKey[key].floor % 3) * 0.1; hqResize(); }
+}
+function hqApplyGlow() {
+  Object.keys(hqZoneGlows).forEach(function (k) { hqZoneGlows[k].visible = (k === hqCurrentKey); });
+  const z = HQZ[hqCurrentKey];
+  if (z) { hqWorldTX = -z.x * 0.16; hqWorldTZ = -z.z * 0.1; }
+}
+function hqInitStage() {
+  if (hqStageReady || hqGlFailed) { if (hqStageReady) hqResize(); return; }
+  try {
+    hqRen = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  } catch (e) {
+    hqGlFailed = true; document.getElementById('hqfallback').style.display = 'grid'; return;
+  }
+  hqRen.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
+  hqStageInner.appendChild(hqRen.domElement);
+  hqScene = new THREE.Scene();
+  hqScene.background = new THREE.Color(0x0a0d13);
+  hqCam = new THREE.PerspectiveCamera(42, 1.6, 0.1, 160);
+  hqScene.add(new THREE.AmbientLight(0xffe9c9, 1.2));
+  const sun = new THREE.DirectionalLight(0xffe9b0, 1.0); sun.position.set(6, 14, 8); hqScene.add(sun);
+  const fill = new THREE.DirectionalLight(0xbfd9e8, 0.45); fill.position.set(-8, 6, -4); hqScene.add(fill);
+  hqWorldGroup = new THREE.Group();
+  hqWorldGroup.add(hqBuildFloor());
+  hqScene.add(hqWorldGroup);
+  hqStageReady = true;
+  hqResize(); hqApplyGlow();
+  requestAnimationFrame(hqTick);
+}
+function hqResize() {
+  if (!hqRen) return;
+  const w = hqStageEl.clientWidth, h = hqStageEl.clientHeight;
+  if (w < 10 || h < 10) return;
+  hqRen.setSize(w, h);
+  hqCam.aspect = w / h; hqCam.updateProjectionMatrix();
+}
+window.addEventListener('resize', function () { if (hqOpen) hqResize(); });
+function hqTick() {
+  requestAnimationFrame(hqTick);
+  if (!hqOpen || !hqStageReady) return;
+  if (!hqClock) hqClock = new THREE.Clock();
+  const t = hqClock.getElapsedTime();
+  hqRotY += (hqTargetRotY - hqRotY) * 0.07;
+  hqWorldGroup.rotation.y = hqRotY;
+  hqWorldGroup.position.x += (hqWorldTX - hqWorldGroup.position.x) * 0.05;
+  hqWorldGroup.position.z += (hqWorldTZ - hqWorldGroup.position.z) * 0.05;
+  hqCam.position.set(0, Math.sin(hqTiltX) * hqCamDist + 2.4, Math.cos(hqTiltX) * hqCamDist);
+  hqCam.lookAt(0, 0.6, 0);
+  hqAllActors.forEach(function (a) { hqAnimateActor(a, t); });
+  hqRen.render(hqScene, hqCam);
+}
+/* drag to turn, inside the window only */
+let hqDragging = false, hqLastX = 0;
+hqStageEl.addEventListener('pointerdown', function (e) { hqDragging = true; hqLastX = e.clientX; });
+window.addEventListener('pointerup', function () { hqDragging = false; });
+hqStageEl.addEventListener('pointermove', function (e) {
+  if (!hqDragging) return;
+  hqTargetRotY += (e.clientX - hqLastX) * 0.008; hqLastX = e.clientX;
+});
+document.getElementById('hq-rotl').addEventListener('click', function () { hqTargetRotY -= 0.5; });
+document.getElementById('hq-rotr').addEventListener('click', function () { hqTargetRotY += 0.5; });
+document.getElementById('hq-zin').addEventListener('click', function () { hqCamDist = Math.max(16, hqCamDist - 2.5); });
+document.getElementById('hq-zout').addEventListener('click', function () { hqCamDist = Math.min(38, hqCamDist + 2.5); });
+document.getElementById('hq-back').addEventListener('click', closeHQ);
+function openHQ() {
+  hqOpen = true;
+  document.getElementById('hqwin').style.display = 'flex';
+  hqInitStage(); hqSyncBar(); hqResize();
+}
+function closeHQ() {
+  hqOpen = false;
+  document.getElementById('hqwin').style.display = 'none';
+}
+window.openHQ = openHQ; window.closeHQ = closeHQ;
+/* tap the gold house in the world -> step inside (a tap, not a drag) */
+const hqRay = new THREE.Raycaster();
+let hqDownX = 0, hqDownY = 0;
+canvas.addEventListener('pointerdown', function (e) { hqDownX = e.clientX; hqDownY = e.clientY; });
+canvas.addEventListener('pointerup', function (e) {
+  if (hqOpen) return;
+  if (Math.hypot(e.clientX - hqDownX, e.clientY - hqDownY) > 7) return;
+  const r = canvas.getBoundingClientRect();
+  const nd = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  hqRay.setFromCamera(nd, camera);
+  if (hqRay.intersectObjects(hqHitMeshes, false).length) openHQ();
+});
 </script>
 <div id="gpanel"><div id="ghead"><span>Google Maps</span><button id="gclose">\u2715</button></div><iframe id="gframe" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>
 <div id="labels"></div>
+
+<div id="hqwin">
+  <div id="hqmain">
+    <div id="hqbar"></div>
+    <div id="hqstage"><div id="hqstage-inner"></div><div id="hqfallback">This device could not start the 3D floor view.</div></div>
+  </div>
+  <div id="hqctl">
+    <button id="hq-back" aria-label="Back to the map">&#8592;</button>
+    <button id="hq-rotl" aria-label="Turn left">&#10227;</button>
+    <button id="hq-rotr" aria-label="Turn right">&#10228;</button>
+    <button id="hq-zout" aria-label="Zoom out">&minus;</button>
+    <button id="hq-zin" aria-label="Zoom in">+</button>
+  </div>
+</div>
 </body>
 </html>
