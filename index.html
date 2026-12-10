@@ -642,6 +642,196 @@ canvas.addEventListener("pointerup", e => {
   hqRay.setFromCamera(hqPtr, camera);
   if (hqRay.intersectObjects(hqHitMeshes, false).length) openHQ();
 });
+
+/* ==== GAME MODE — Malaika on a skateboard, Parque Edith Gron (David's GO, 2026-12-09) ====
+   One appended block: one switch (▶) in the bar flips the map into game mode.
+   Off = the dashboard as always. On = Malaika stands in the real park on her
+   skateboard, a joystick on the phone moves her, three gold rings are the
+   mission — skate through all three and they rise, spin, and reset. */
+const GAME_PARK = { x: 892, z: -994 };           // Parque Edith Gron — her real corner, from places-data
+const GAME_R = 105;                              // the park is her playground: she stays inside this ring
+let gameOn = false, gameBuilt = false, gameRun = 0, gameT = 0;
+let her = null, herBody = null, herWheels = [], rings = [], ringGot = [], ringBaseY = [], ringPop = [];
+let herVel = new THREE.Vector2(0, 0), herYaw = 0, herPrev = new THREE.Vector3();
+let joyX = 0, joyY = 0, celebrate = 0;
+const goldMat = new THREE.MeshBasicMaterial({ color: 0xf2c230 });
+const greenMat = new THREE.MeshBasicMaterial({ color: 0x3d9d63 });
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+const gameStyle = document.createElement("style");
+gameStyle.textContent =
+  "#joy{position:fixed;left:16px;bottom:86px;width:112px;height:112px;border-radius:50%;border:2px solid rgba(242,194,48,.55);background:rgba(10,12,16,.35);display:none;z-index:35;touch-action:none}"
+  + "#knob{position:absolute;left:50%;top:50%;width:52px;height:52px;border-radius:50%;background:rgba(242,194,48,.85);transform:translate(-50%,-50%);box-shadow:0 2px 10px rgba(0,0,0,.5)}"
+  + "#pips{position:fixed;top:12px;left:50%;transform:translateX(-50%);display:none;gap:12px;z-index:35}"
+  + "#pips span{width:14px;height:14px;border-radius:50%;border:2px solid #f2c230;background:transparent}"
+  + "#pips span.full{background:#f2c230}";
+document.head.appendChild(gameStyle);
+const joyEl = document.createElement("div"); joyEl.id = "joy"; joyEl.innerHTML = '<div id="knob"></div>';
+document.body.appendChild(joyEl);
+const knobEl = joyEl.firstChild;
+const pipsEl = document.createElement("div"); pipsEl.id = "pips"; pipsEl.innerHTML = "<span></span><span></span><span></span>";
+document.body.appendChild(pipsEl);
+const gameBtn = document.createElement("button");
+gameBtn.id = "bGame"; gameBtn.textContent = "▶"; gameBtn.setAttribute("aria-label", "Game mode");
+document.getElementById("bar").appendChild(gameBtn);
+
+function buildHer(){
+  const g = new THREE.Group();
+  const board = new THREE.Group();
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.05, 0.9), new THREE.MeshBasicMaterial({ color: 0x1c1c22 }));
+  deck.position.y = 0.115; board.add(deck);
+  const wheelMat = new THREE.MeshBasicMaterial({ color: 0xe8e2d2 });
+  herWheels = [];
+  for (const sx of [-0.10, 0.10]) for (const sz of [-0.30, 0.30]){
+    const wg = new THREE.Group(); wg.position.set(sx, 0.055, sz);
+    const wm = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.05, 12), wheelMat);
+    wm.rotation.z = Math.PI / 2; wg.add(wm); board.add(wg); herWheels.push(wg);
+  }
+  g.add(board);
+  const body = new THREE.Group(); g.add(body); herBody = body;
+  const dressMat = new THREE.MeshBasicMaterial({ color: 0xb03046 });
+  const skinMat = new THREE.MeshBasicMaterial({ color: 0xd99e73 });
+  const darkMat = new THREE.MeshBasicMaterial({ color: 0x241a14 });
+  const footL = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.05, 0.26), darkMat); footL.position.set(0, 0.165, 0.20); body.add(footL);
+  const footR = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.05, 0.26), darkMat); footR.position.set(0, 0.165, -0.24); body.add(footR);
+  const dress = new THREE.Mesh(new THREE.ConeGeometry(0.52, 1.05, 20), dressMat); dress.position.y = 0.70; body.add(dress);
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.295, 0.045, 8, 24), goldMat); belt.rotation.x = Math.PI / 2; belt.position.y = 1.16; body.add(belt);
+  const armL = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.04, 0.55, 8), dressMat); armL.position.set(0.32, 0.98, 0); armL.rotation.z = -0.5; body.add(armL);
+  const armR = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.04, 0.55, 8), dressMat); armR.position.set(-0.32, 0.98, 0); armR.rotation.z = 0.5; body.add(armR);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.20, 18, 14), skinMat); head.position.y = 1.48; body.add(head);
+  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.215, 18, 14), darkMat); hair.position.set(0, 1.53, -0.035); hair.scale.set(1, 0.92, 1); body.add(hair);
+  g.visible = false;
+  scene.add(g);
+  return g;
+}
+function placeRings(){
+  const rng = mulberry32(20261209 + gameRun * 131);
+  for (let i = 0; i < 3; i++){
+    const ang = rng() * Math.PI * 2, rad = 34 + rng() * 58;
+    const x = GAME_PARK.x + Math.cos(ang) * rad, z = GAME_PARK.z + Math.sin(ang) * rad;
+    rings[i].position.set(x, groundH(x, z) + 2.5, z);
+    rings[i].rotation.y = rng() * Math.PI;
+    rings[i].material = goldMat;
+    ringBaseY[i] = rings[i].position.y; ringGot[i] = false; ringPop[i] = 0;
+  }
+  [...pipsEl.children].forEach(s => s.classList.remove("full"));
+}
+function buildGame(){
+  her = buildHer();
+  rings = [];
+  for (let i = 0; i < 3; i++){
+    const r = new THREE.Mesh(new THREE.TorusGeometry(2.3, 0.13, 10, 40), goldMat);
+    r.visible = false; scene.add(r); rings.push(r);
+  }
+  gameBuilt = true;
+}
+function startGame(){
+  if (!gameBuilt) buildGame();
+  gameOn = true; celebrate = 0; gameRun = 0;
+  riding = false; fly = null;
+  her.position.set(GAME_PARK.x, groundH(GAME_PARK.x, GAME_PARK.z), GAME_PARK.z);
+  herPrev.copy(her.position); herVel.set(0, 0); herYaw = Math.PI * 0.75; her.rotation.y = herYaw;
+  her.visible = true;
+  placeRings(); rings.forEach(r => r.visible = true);
+  joyEl.style.display = "block"; pipsEl.style.display = "flex";
+  gameBtn.classList.add("on");
+  const gy = groundH(GAME_PARK.x, GAME_PARK.z);
+  flyTo(GAME_PARK.x + 17, gy + 10, GAME_PARK.z + 17, GAME_PARK.x, gy + 1.4, GAME_PARK.z);
+}
+function stopGame(){
+  gameOn = false;
+  her.visible = false; rings.forEach(r => r.visible = false);
+  joyEl.style.display = "none"; pipsEl.style.display = "none";
+  joyX = 0; joyY = 0; knobEl.style.transform = "translate(-50%,-50%)";
+  gameBtn.classList.remove("on");
+  const gy = groundH(GAME_PARK.x, GAME_PARK.z);
+  flyTo(GAME_PARK.x + 320, gy + 230, GAME_PARK.z + 320, GAME_PARK.x, gy, GAME_PARK.z);
+}
+gameBtn.onclick = () => { gameOn ? stopGame() : startGame(); };
+
+let joyId = null;
+function joyMove(e){
+  const r = joyEl.getBoundingClientRect();
+  let dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+  const len = Math.hypot(dx, dy), max = 36;
+  if (len > max){ dx *= max / len; dy *= max / len; }
+  joyX = dx / max; joyY = dy / max;
+  knobEl.style.transform = "translate(calc(-50% + " + dx + "px), calc(-50% + " + dy + "px))";
+}
+joyEl.addEventListener("pointerdown", e => { joyId = e.pointerId; joyEl.setPointerCapture(joyId); joyMove(e); e.preventDefault(); });
+joyEl.addEventListener("pointermove", e => { if (e.pointerId === joyId) joyMove(e); });
+const joyEnd = e => { if (e.pointerId === joyId){ joyId = null; joyX = 0; joyY = 0; knobEl.style.transform = "translate(-50%,-50%)"; } };
+joyEl.addEventListener("pointerup", joyEnd);
+joyEl.addEventListener("pointercancel", joyEnd);
+
+const gameClock = new THREE.Clock();
+function gameTick(){
+  requestAnimationFrame(gameTick);
+  const dt = Math.min(gameClock.getDelta(), 0.05);
+  if (!gameOn || !her) return;
+  gameT += dt;
+  // wish direction: joystick read against the camera's ground heading
+  const f = new THREE.Vector3(); camera.getWorldDirection(f); f.y = 0;
+  if (f.lengthSq() < 0.001) f.set(0, 0, -1); f.normalize();
+  const rx = -f.z, rz = f.x;
+  let wx = f.x * -joyY + rx * joyX, wz = f.z * -joyY + rz * joyX;
+  const wl = Math.hypot(wx, wz);
+  if (wl > 1){ wx /= wl; wz /= wl; }
+  const sp = wl < 0.12 ? 0 : 16;
+  const k = 1 - Math.exp(-dt * 4);
+  herVel.x += (wx * sp - herVel.x) * k;
+  herVel.y += (wz * sp - herVel.y) * k;
+  her.position.x += herVel.x * dt;
+  her.position.z += herVel.y * dt;
+  const dx = her.position.x - GAME_PARK.x, dz = her.position.z - GAME_PARK.z;
+  const dl = Math.hypot(dx, dz);
+  if (dl > GAME_R){ her.position.x = GAME_PARK.x + dx / dl * GAME_R; her.position.z = GAME_PARK.z + dz / dl * GAME_R; }
+  her.position.y = groundH(her.position.x, her.position.z);
+  const speed = Math.hypot(herVel.x, herVel.y);
+  if (speed > 0.6){
+    const targetYaw = Math.atan2(herVel.x, herVel.y);
+    let d = targetYaw - herYaw;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    herYaw += d * Math.min(1, dt * 7);
+    herBody.rotation.z = THREE.MathUtils.clamp(-d * 1.4, -0.38, 0.38);
+  } else herBody.rotation.z *= 0.9;
+  her.rotation.y = herYaw;
+  herBody.position.y = Math.abs(Math.sin(gameT * 9)) * 0.045 * Math.min(1, speed / 8);
+  for (const w of herWheels) w.rotation.x -= speed * dt / 0.055;
+  // camera follows her step for step; his own orbit and zoom stay his
+  if (!fly){
+    const ddx = her.position.x - herPrev.x, ddy = her.position.y - herPrev.y, ddz = her.position.z - herPrev.z;
+    camera.position.x += ddx; camera.position.y += ddy; camera.position.z += ddz;
+    controls.target.x += ddx; controls.target.y += ddy; controls.target.z += ddz;
+  }
+  herPrev.copy(her.position);
+  // the mission: three gold rings
+  if (celebrate > 0){
+    celebrate += dt;
+    const p = celebrate / 2.6;
+    for (let i = 0; i < 3; i++){
+      rings[i].position.y = ringBaseY[i] + Math.sin(Math.min(1, p) * Math.PI) * 3;
+      rings[i].rotation.y += dt * 6;
+    }
+    if (p >= 1){ celebrate = 0; gameRun++; placeRings(); }
+  } else {
+    for (let i = 0; i < 3; i++){
+      rings[i].rotation.y += dt * 0.6;
+      if (ringPop[i] > 0){ ringPop[i] = Math.max(0, ringPop[i] - dt * 3); const s = 1 + ringPop[i] * 0.35; rings[i].scale.set(s, s, s); }
+      if (!ringGot[i]){
+        const ddx = her.position.x - rings[i].position.x, ddz = her.position.z - rings[i].position.z;
+        if (ddx * ddx + ddz * ddz < 6.8){
+          ringGot[i] = true; ringPop[i] = 1; rings[i].material = greenMat;
+          pipsEl.children[i].classList.add("full");
+          if (ringGot.every(v => v)) celebrate = 0.0001;
+        }
+      }
+    }
+  }
+}
+gameTick();
+
 </script>
 <div id="gpanel"><div id="ghead"><span>Google Maps</span><button id="gclose">\u2715</button></div><iframe id="gframe" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>
 <div id="labels"></div>
