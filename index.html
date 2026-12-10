@@ -643,11 +643,18 @@ canvas.addEventListener("pointerup", e => {
   if (hqRay.intersectObjects(hqHitMeshes, false).length) openHQ();
 });
 
-/* ==== GAME MODE — Malaika on a skateboard, Parque Edith Gron (David's GO, 2026-12-09) ====
+
+/* ==== GAME MODE — Malaika on a skateboard, Parque Edith Gron ====
+   Picked by David 2026-12-10 01:25 UTC ("Skateboard in the park").
    One appended block: one switch (▶) in the bar flips the map into game mode.
    Off = the dashboard as always. On = Malaika stands in the real park on her
    skateboard, a joystick on the phone moves her, three gold rings are the
-   mission — skate through all three and they rise, spin, and reset. */
+   mission — skate through all three and they rise, spin, and reset.
+   Her body: David called the first block figure ugly (2026-12-09) and picked
+   Tripo — a generated character (H2.5, lightened to ~10k faces, 2.3 MB GLB)
+   standing on her board as one piece; this block's lean/bob gives her the
+   roll. The block figure below stays as her stand-in if the GLB can't load. */
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 const GAME_PARK = { x: 892, z: -994 };           // Parque Edith Gron — her real corner, from places-data
 const GAME_R = 105;                              // the park is her playground: she stays inside this ring
 let gameOn = false, gameBuilt = false, gameRun = 0, gameT = 0;
@@ -675,7 +682,50 @@ const gameBtn = document.createElement("button");
 gameBtn.id = "bGame"; gameBtn.textContent = "▶"; gameBtn.setAttribute("aria-label", "Game mode");
 document.getElementById("bar").appendChild(gameBtn);
 
+const HER_GLB = "glb.txt";   // pack_pages swaps this name for glb.txt (base64) in the Pages build
 function buildHer(){
+  const g = new THREE.Group();
+  const body = new THREE.Group(); g.add(body); herBody = body;
+  herWheels = [];
+  g.visible = false;
+  scene.add(g);
+  loadHerModel(body, g);
+  return g;
+}
+async function loadHerModel(body, g){
+  try {
+    const res = await fetch(HER_GLB);
+    if (!res.ok) throw new Error("glb " + res.status);
+    let buf;
+    if (HER_GLB.endsWith(".txt")){
+      const bin = atob((await res.text()).trim());
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      buf = u8.buffer;
+    } else buf = await res.arrayBuffer();
+    new GLTFLoader().parse(buf, "", gt => {
+      const m = gt.scene;
+      // the world is unlit flat color — she wears her texture the same way
+      m.traverse(o => { if (o.isMesh) o.material = new THREE.MeshBasicMaterial({ map: o.material.map || null }); });
+      const box = new THREE.Box3().setFromObject(m);
+      const size = box.getSize(new THREE.Vector3());
+      const c = box.getCenter(new THREE.Vector3());
+      m.position.set(-c.x, -box.min.y, -c.z);
+      const wrap = new THREE.Group();
+      wrap.add(m); wrap.scale.setScalar(1.7 / size.y);
+      body.add(wrap);
+    }, () => useFallbackHer(g));
+  } catch (e) { useFallbackHer(g); }
+}
+function useFallbackHer(g){
+  if (her !== g) return;
+  const vis = g.visible;
+  scene.remove(g);
+  const f = buildHerFallback();
+  f.visible = vis; f.position.copy(g.position); f.rotation.copy(g.rotation);
+  her = f;
+}
+function buildHerFallback(){
   const g = new THREE.Group();
   const board = new THREE.Group();
   const deck = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.05, 0.9), new THREE.MeshBasicMaterial({ color: 0x1c1c22 }));
@@ -831,7 +881,6 @@ function gameTick(){
   }
 }
 gameTick();
-
 </script>
 <div id="gpanel"><div id="ghead"><span>Google Maps</span><button id="gclose">\u2715</button></div><iframe id="gframe" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>
 <div id="labels"></div>
